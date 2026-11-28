@@ -5,9 +5,12 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
+import java.net.ConnectException;
 import java.net.InetSocketAddress;
+import java.net.NoRouteToHostException;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
 
@@ -39,7 +42,7 @@ public class JoinClient implements AutoCloseable {
                                      Consumer<String> onDisconnect) throws IOException {
         Socket socket = new Socket();
         try {
-            socket.connect(new InetSocketAddress(host, port), TIMEOUT_MS);
+            connectOrExplain(socket, host, port);
             socket.setSoTimeout(TIMEOUT_MS);
 
             BufferedReader in = new BufferedReader(
@@ -48,7 +51,13 @@ public class JoinClient implements AutoCloseable {
                     new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
 
             out.println("JOIN " + code + " " + name);
-            String reply = in.readLine();
+            String reply;
+            try {
+                reply = in.readLine();
+            } catch (SocketTimeoutException e) {
+                throw new IOException("Connected to " + host + ":" + port
+                        + " but the host never answered. Is that really an STS Coachless host?");
+            }
             if (reply == null) {
                 throw new IOException("Host closed the connection");
             }
@@ -73,6 +82,24 @@ public class JoinClient implements AutoCloseable {
             throw e;
         }
     }
+
+    private static void connectOrExplain(Socket socket, String host, int port) throws IOException {
+        String where = host + ":" + port;
+        try {
+            socket.connect(new InetSocketAddress(host, port), TIMEOUT_MS);
+        } catch (UnknownHostException e) {
+            throw new IOException("Could not find \"" + host + "\". Check the address for typos.");
+        } catch (SocketTimeoutException e) {
+            throw new IOException("Timed out reaching " + where + ". The host is probably on a different "
+                    + "network, or a firewall or router is blocking the connection.");
+        } catch (ConnectException e) {
+            throw new IOException("Nothing is accepting connections at " + where + ". Check the port, that the "
+                    + "host has started hosting, and that the host's firewall allows Java.");
+        } catch (NoRouteToHostException e) {
+            throw new IOException("No route to " + host + ". Check that both devices are on the same network.");
+        }
+    }
+    
 
     private void listen(BufferedReader in, Consumer<String> onMessage, Consumer<String> onDisconnect) {
         String reason = "Connection to the host was lost";

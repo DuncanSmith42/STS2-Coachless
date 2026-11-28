@@ -3,7 +3,7 @@ package coachless.data;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-// current_run.save: the run in progress (map, position, potion odds). Parsed into CurrentRun.
+// current_run.save: the run in progress parsed into CurrentRun.
 public class CurrentRunFileType implements FileType {
     @Override
     public boolean matches(Path file) {
