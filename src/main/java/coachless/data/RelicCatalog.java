@@ -10,19 +10,14 @@ import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/**
- * Loads relics.json once and looks relics up by id (the part after "RELIC.", e.g. "HAPPY_FLOWER").
- * Put relics.json in src/main/resources (any of the folders in PATHS works).
- */
+
+//  Loads relics.json once and looks relics up by id (the part after "RELIC.", e.g. "HAPPY_FLOWER").
+//  Put relics.json in src/main/resources (any of the folders in PATHS works).
 public final class RelicCatalog {
     private RelicCatalog() {}
 
-    private static final String[] PATHS = {
-            "/relics.json", "/data/relics.json", "/game_data/relics.json", "/coachless/game_data/relics.json"};
-
-    private static final String[] COMBAT_PATHS = {
-            "/combat_relics.txt", "/data/combat_relics.txt", "/game_data/combat_relics.txt",
-            "/coachless/game_data/combat_relics.txt"};
+    private static final String RELICS_FILE = "/descriptions/relics.json";
+    private static final String COMBAT_FILE = "/descriptions/combat_relics.txt";
 
     private static Map<String, RelicInfo> byId;
     private static boolean found;
@@ -45,7 +40,7 @@ public final class RelicCatalog {
         return out;
     }
 
-    //  True if this relic matters during a fight. Everything shows when combat_relics.txt is missing, and 
+    // True if this relic matters during a fight. Everything shows when combat_relics.txt is missing, and 
     // relics that aren't in relics.json at all are not hidden.
     public static synchronized boolean isCombat(String id) {
         load();
@@ -53,26 +48,23 @@ public final class RelicCatalog {
         return combatIds.contains(id);
     }
 
-    /** False if relics.json couldn't be found/read, so the UI can say so. */
+    // False if relics.json couldn't be found/read, so the UI can say so.
     public static synchronized boolean isLoaded() {
         load();
         return found;
     }
 
     private static void loadCombatList() {
-        for (String path : COMBAT_PATHS) {
-            try (InputStream in = RelicCatalog.class.getResourceAsStream(path)) {
-                if (in == null) continue;
-                Set<String> ids = new HashSet<>();
-                for (String line : new String(in.readAllBytes(), StandardCharsets.UTF_8).split("\\R")) {
-                    String t = line.strip();
-                    if (!t.isEmpty() && !t.startsWith("#")) ids.add(t);
-                }
-                combatIds = ids;
-                return;
-            } catch (Exception ignored) {
-                // unreadable: try the next location
+        try (InputStream in = RelicCatalog.class.getResourceAsStream(COMBAT_FILE)) {
+            if (in == null) return;
+            Set<String> ids = new HashSet<>();
+            for (String line : new String(in.readAllBytes(), StandardCharsets.UTF_8).split("\\R")) {
+                String t = line.strip();
+                if (!t.isEmpty() && !t.startsWith("#")) ids.add(t);
             }
+            combatIds = ids;
+        } catch (Exception e) {
+            e.printStackTrace();
         }
     }
 
@@ -80,22 +72,19 @@ public final class RelicCatalog {
         if (byId != null) return;
         byId = new HashMap<>();
         loadCombatList();
-        for (String path : PATHS) {
-            try (InputStream in = RelicCatalog.class.getResourceAsStream(path)) {
-                if (in == null) continue;
-                for (Object o : Json.list(Json.parse(new String(in.readAllBytes(), StandardCharsets.UTF_8)))) {
-                    Map<String, Object> r = Json.map(o);
-                    String id = Json.str(r, "id", "");
-                    if (id.isEmpty()) continue;
-                    byId.put(id, new RelicInfo(id, Json.str(r, "name", id), Json.str(r, "description", ""),
-                            Json.str(r, "rarity", ""), Json.str(r, "image_url", ""),
-                            strings(r.get("image_variants")), strings(r.get("name_variants"))));
-                }
-                found = true;
-                return;
-            } catch (Exception ignored) {
-                // unreadable file: try the next location
+        try (InputStream in = RelicCatalog.class.getResourceAsStream(RELICS_FILE)) {
+            if (in == null) return;
+            for (Object o : Json.list(Json.parse(new String(in.readAllBytes(), StandardCharsets.UTF_8)))) {
+                Map<String, Object> r = Json.map(o);
+                String id = Json.str(r, "id", "");
+                if (id.isEmpty()) continue;
+                byId.put(id, new RelicInfo(id, Json.str(r, "name", id), Json.str(r, "description", ""),
+                        Json.str(r, "rarity", ""), Json.str(r, "image_url", ""),
+                        strings(r.get("image_variants")), strings(r.get("name_variants"))));
             }
+            found = true;
+        } catch (Exception e) {
+            e.printStackTrace();
         }
     }
 
