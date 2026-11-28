@@ -7,6 +7,8 @@ import coachless.GameSessionFramework.session.GameCodeGenerator;
 import coachless.GameSessionFramework.session.GameSession;
 
 import javax.swing.SwingUtilities;
+
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -14,6 +16,9 @@ import java.util.Base64;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.DatagramSocket;
+import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
@@ -22,6 +27,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URL;
 
 public class MultiplayerController {
 
@@ -148,6 +156,16 @@ public class MultiplayerController {
     }
 
     private static String findLocalAddress() {
+        try(DatagramSocket socket = new DatagramSocket()){
+            socket.connect(InetAddress.getByName("8.8.8.8"), 53);
+            InetAddress addr = socket.getLocalAddress();
+            if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && !addr.isAnyLocalAddress()) {
+                return addr.getHostAddress();
+            }
+        } catch (Exception ignored) {
+            
+        }
+        // Fallback to the default address
         try {
             for (NetworkInterface nic : Collections.list(NetworkInterface.getNetworkInterfaces())) {
                 if (!nic.isUp() || nic.isLoopback() || nic.isVirtual()) {
@@ -163,6 +181,33 @@ public class MultiplayerController {
         }
         return "127.0.0.1";
     }
+    public static String findPublicAddress() {
+    // Standard public API endpoints that return plain-text IP addresses
+    String[] serviceUrls = {
+        "https://amazonaws.com",
+        "https://ipify.org",
+        "https://icanhazip.com"
+    };
+
+    for (String serviceUrl : serviceUrls) {
+        try {
+            URL url = URI.create(serviceUrl).toURL();
+            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+            connection.setConnectTimeout(3000); // 3-second timeout
+            connection.setReadTimeout(3000);
+
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()))) {
+                String ip = reader.readLine();
+                if (ip != null && !ip.trim().isEmpty()) {
+                    return ip.trim();
+                }
+            }
+        } catch (Exception e) {
+            // Silently try the next fallback service if one is down
+        }
+    }
+    return "Could not resolve public IP";
+}
 
     // Host only: sends the run (the host's current_run_mp.save text) to every joined player.
     // Players who join later get the latest one automatically.
