@@ -181,33 +181,6 @@ public class MultiplayerController {
         }
         return "127.0.0.1";
     }
-    public static String findPublicAddress() {
-    // Standard public API endpoints that return plain-text IP addresses
-    String[] serviceUrls = {
-        "https://amazonaws.com",
-        "https://ipify.org",
-        "https://icanhazip.com"
-    };
-
-    for (String serviceUrl : serviceUrls) {
-        try {
-            URL url = URI.create(serviceUrl).toURL();
-            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-            connection.setConnectTimeout(3000); // 3-second timeout
-            connection.setReadTimeout(3000);
-
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()))) {
-                String ip = reader.readLine();
-                if (ip != null && !ip.trim().isEmpty()) {
-                    return ip.trim();
-                }
-            }
-        } catch (Exception e) {
-            // Silently try the next fallback service if one is down
-        }
-    }
-    return "Could not resolve public IP";
-}
 
     // Host only: sends the run (the host's current_run_mp.save text) to every joined player.
     // Players who join later get the latest one automatically.
