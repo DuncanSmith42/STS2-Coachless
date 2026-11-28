@@ -27,7 +27,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
-import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
 

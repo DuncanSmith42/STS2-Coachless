@@ -1,6 +1,5 @@
 package coachless.ui;
 
-import coachless.data.CurrentRun;
 import coachless.data.RelicCatalog;
 import coachless.data.RelicInfo;
 
@@ -14,36 +13,41 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.prefs.Preferences;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.swing.*;
 
+
 // The relics you hold, as small icons. Hover one for a tooltip of what it does; click one to pin its
-// details underneath. Call setRun(...) whenever the run changes (it only rebuilds if the relics changed).
 public class RelicsPanel extends JPanel {
     private static final Color ACCENT = new Color(0x7C9CFF);
-    private static final int TILE = 52;
-    private static final int ICON = 40;
+    private static final int TILE = 52;      // size of one icon tile
+    private static final int ICON = 40;      // the picture inside it
 
     private static final Map<String, Color> RARITY = Map.of(
-        "Starter", new Color(0x9AA4B2),
-        "Common", new Color(0xD5DAE1),
-        "Uncommon", new Color(0x6CB4FF),
-        "Rare", new Color(0xF2C14E),
-        "Ancient", new Color(0xC79BFF),
-        "Event", new Color(0x6FDC8C),
-        "Shop", new Color(0xFB923C));
+            "Starter", new Color(0x9AA4B2),
+            "Common", new Color(0xD5DAE1),
+            "Uncommon", new Color(0x6CB4FF),
+            "Rare", new Color(0xF2C14E),
+            "Ancient", new Color(0xC79BFF),
+            "Event", new Color(0x6FDC8C),
+            "Shop", new Color(0xFB923C));
 
-    private static final Map<String, String> TAG_COLORS = Map.of("gold", "#F2C14E", "blue", "#6CB4FF", 
-        "red", "#FF7A7A", "green", "#6FDC8C", "purple", "#C79BFF");
+    private static final Map<String, String> TAG_COLORS = Map.of(
+            "gold", "#F2C14E", "blue", "#6CB4FF", "red", "#FF7A7A", "green", "#6FDC8C", "purple", "#C79BFF");
+
+    private static final String PREF_COMBAT_ONLY = "relicsCombatOnly";
+    private final Preferences prefs = Preferences.userNodeForPackage(RelicsPanel.class);
 
     private final JLabel title = new JLabel("RELICS");
+    private final JCheckBox combatOnly = new JCheckBox("Combat relics only", true);
     private final JPanel grid = new JPanel(new WrapLayout(FlowLayout.LEFT, 8, 8));
     private final JLabel detail = new JLabel(" ");
     private final Map<String, BufferedImage> pictures = new HashMap<>();
     private final List<Tile> tiles = new ArrayList<>();
 
-    private List<String> shownIds = List.of();
+    private List<String> shownIds = null;
     private String shownCharacter = "";
     private int lastWidth;
 
@@ -56,15 +60,25 @@ public class RelicsPanel extends JPanel {
         grid.setOpaque(false);
         detail.setVerticalAlignment(SwingConstants.TOP);
 
-        add(title, BorderLayout.NORTH);
+        combatOnly.setSelected(prefs.getBoolean(PREF_COMBAT_ONLY, true));
+        combatOnly.setOpaque(false);
+        combatOnly.setToolTipText("Hide relics that don't affect fights (gold, shop, rest site and reward relics...)");
+        combatOnly.addActionListener(e -> {
+            prefs.putBoolean(PREF_COMBAT_ONLY, combatOnly.isSelected());
+            rebuild();
+        });
+        JPanel top = new JPanel(new BorderLayout());
+        top.setOpaque(false);
+        top.add(title, BorderLayout.WEST);
+        top.add(combatOnly, BorderLayout.EAST);
+
+        add(top, BorderLayout.NORTH);
         add(grid, BorderLayout.CENTER);
         add(detail, BorderLayout.SOUTH);
 
-        // tooltips: show quickly and stay up while you read
         ToolTipManager.sharedInstance().setInitialDelay(120);
         ToolTipManager.sharedInstance().setDismissDelay(30000);
 
-        // re-wrap the rows when the width changes
         addComponentListener(new java.awt.event.ComponentAdapter() {
             @Override public void componentResized(java.awt.event.ComponentEvent e) {
                 if (getWidth() != lastWidth) {
@@ -73,30 +87,46 @@ public class RelicsPanel extends JPanel {
                 }
             }
         });
-        setRun(null);
+        setRelics(null, null);
     }
 
-    // Shows the relics of this run (null = no run)
-    public void setRun(CurrentRun run) {
-        List<String> ids = run == null ? List.of() : run.relicIds;
-        String character = run == null ? "" : run.characterId;
-        if (ids.equals(shownIds) && character.equals(shownCharacter)) return;
+    // Shows these relics (ids without the "RELIC." prefix, as in CurrentRun) for this character.
+    public void setRelics(List<String> relicIds, String characterId) {
+        List<String> ids = relicIds == null ? List.of() : relicIds;
+        String character = characterId == null ? "" : characterId;
+        if (ids.equals(shownIds) && character.equals(shownCharacter)) return;   // nothing changed
         shownIds = List.copyOf(ids);
         shownCharacter = character;
+        rebuild();
+    }
 
+    // Draws the icons for shownIds, leaving out non-combat relics when the box is ticked
+    private void rebuild() {
+        List<String> ids = shownIds == null ? List.of() : shownIds;
+        List<String> visible = new ArrayList<>();
+        for (String id : ids) {
+            if (!combatOnly.isSelected() || RelicCatalog.isCombat(id)) visible.add(id);
+        }
+
+        selectedTile = null;
         grid.removeAll();
         tiles.clear();
-        for (String id : ids) {
-            Tile t = new Tile(RelicCatalog.get(id), character);
+        for (String id : visible) {
+            Tile t = new Tile(RelicCatalog.get(id), shownCharacter);
             tiles.add(t);
             grid.add(t);
         }
-        title.setText(ids.isEmpty() ? "RELICS" : "RELICS  -  " + ids.size());
+
+        int hidden = ids.size() - visible.size();
+        title.setText(ids.isEmpty() ? "RELICS" : "RELICS  -  " + visible.size()
+                + (hidden > 0 ? "  (" + hidden + " hidden)" : ""));
         if (ids.isEmpty()) {
             detail.setText(htmlLine("No relics yet."));
         } else if (!RelicCatalog.isLoaded()) {
             detail.setText(htmlLine("relics.json was not found, so descriptions and pictures are missing. "
-                    + "Put it in src/main/resources/descriptions."));
+                    + "Put it in src/main/resources."));
+        } else if (visible.isEmpty()) {
+            detail.setText(htmlLine("None of your relics affect combat. Untick the box to see all of them."));
         } else {
             detail.setText(htmlLine("Hover a relic to see what it does. Click one to pin its details here."));
         }
@@ -115,16 +145,16 @@ public class RelicsPanel extends JPanel {
         return "<html><div style='width:420px;color:" + hex + "'>" + text + "</div></html>";
     }
 
-    // Turns the game's tags into HTML: [gold]x[/gold] -> colored text, [energy:2] -> "2 Energy", [star:3] -> "3 Stars"
+    // Turns the game's tags into HTML: [gold]x[/gold] -> colored text, [energy:2] -> "2 Energy", [star:3] -> "3 Stars". 
     static String toHtml(String markup) {
         String s = markup.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
         s = replaceCounts(s, "energy", "Energy", "Energy");
         s = replaceCounts(s, "star", "Star", "Stars");
         for (Map.Entry<String, String> e : TAG_COLORS.entrySet()) {
-            s = s.replace("[" + e.getKey() + "]", "<span style='color:" + e.getValue() + "'>")
-                    .replace("[/" + e.getKey() + "]", "</span>");
+            s = s.replace("[" + e.getKey() + "]", "<span style='color:" + e.getValue() + "'>").replace("[/" + e.getKey() + "]", "</span>");
         }
-        s = s.replaceAll("\\[/?[a-zA-Z_]+(:[^\\]]*)?\\]", "");
+        // drop any tag we don't know
+        s = s.replaceAll("\\[/?[a-zA-Z_]+(:[^\\]]*)?\\]", "");     // drop any tag we don't know
         return s.replace("\n", "<br>");
     }
 
@@ -147,7 +177,7 @@ public class RelicsPanel extends JPanel {
         return String.format("#%02x%02x%02x", c.getRed(), c.getGreen(), c.getBlue());
     }
 
-    // Name, rarity and description as HTML
+    /** Name, rarity and description as HTML (used for both the tooltip and the pinned details). */
     private static String card(RelicInfo info, String character, int width) {
         String rarity = info.rarityShort().isEmpty() ? "" :
                 "<div style='color:" + hex(rarityColor(info)) + "'>" + info.rarityShort() + " relic</div>";
@@ -223,7 +253,7 @@ public class RelicsPanel extends JPanel {
         selectedTile = selectedTile == t ? null : t;
         for (Tile x : tiles) x.repaint();
         detail.setText(selectedTile == null
-                ? htmlLine("Hover a relic to see what it does. Click one to pin its details here.")
-                : card(t.info, t.character, 420));
+            ? htmlLine("Hover a relic to see what it does. Click one to pin its details here.")
+            : card(t.info, t.character, 420));
     }
 }
