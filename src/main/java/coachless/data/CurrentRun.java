@@ -16,6 +16,7 @@ public final class CurrentRun {
     public enum Phase { ON_MAP, IN_ROOM, REWARDS }
  
     public final String characterId;
+    public final List<String> relicIds;
     public final int ascension;
     public final int hp;
     public final int maxHp;
@@ -57,6 +58,14 @@ public final class CurrentRun {
         players = infos;
  
         characterId = Json.str(player, "character_id", "");
+        
+        List<String> relics = new ArrayList<>();
+        for (Object o : Json.list(player.get("relics"))) {
+            String id = Json.str(Json.map(o), "id", "");
+            if (!id.isEmpty()) relics.add(id.substring(id.indexOf('.') + 1));
+        }
+        relicIds = relics;
+
         ascension = (int) Json.num(root, "ascension", 0);
         hp = (int) Json.num(player, "current_hp", 0);
         maxHp = (int) Json.num(player, "max_hp", 0);

@@ -5,6 +5,7 @@ import coachless.data.CurrentRun;
 import coachless.data.LiveRunModel;
 import coachless.data.Names;
 import coachless.multiplayer.MultiplayerController;
+import coachless.ui.RelicsPanel;
 
 import javax.swing.*;
 import java.awt.*;
@@ -105,6 +106,7 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
     private void refresh() {
         CurrentRun run = runModel.current();
         if (run == null) {
+            // relics.setRun(null);
             runLine.setText(" ");
             status.setText(emptyMessage());
             syncPlayerViews(0);
@@ -112,8 +114,7 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
         }
 
         String act = "Act " + (run.actIndex + 1) + " (" + Names.PrettyPrint(run.actId) + ")";
-        runLine.setText("Ascension " + run.ascension + "  -  " + act
-                + (run.multiplayer ? "  -  " + run.players.size() + " players" : ""));
+        runLine.setText("Ascension " + run.ascension + "  -  " + act + (run.multiplayer ? "  -  " + run.players.size() + " players" : ""));
 
         CurrentRun.Point here = run.currentPoint();
         String type = here == null ? "" : here.type();
@@ -479,6 +480,7 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
         private final JLabel header = new JLabel(" ");
         private final JLabel potions = new JLabel(" ");
         private final PotionCard card = new PotionCard();
+        private final RelicsPanel relics = new RelicsPanel();
 
         PlayerView() {
             setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
@@ -486,13 +488,15 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
             header.setFont(header.getFont().deriveFont(Font.BOLD, 16f));
             potions.setForeground(UIManager.getColor("Label.disabledForeground"));
             card.setMaximumSize(new Dimension(Integer.MAX_VALUE, 200));
-            for (JComponent c : new JComponent[] { header, potions, card }) {
+            for (JComponent c : new JComponent[] { header, potions, relics, card }) {
                 c.setAlignmentX(Component.LEFT_ALIGNMENT);
             }
             add(header);
-            add(Box.createVerticalStrut(2));
+            add(Box.createVerticalStrut(16));
             add(potions);
-            add(Box.createVerticalStrut(8));
+            add(Box.createVerticalStrut(16));
+            add(relics);
+            add(Box.createVerticalStrut(16));
             add(card);
         }
 
@@ -510,6 +514,7 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
             }
             held.append("  (").append(p.potions().size()).append("/").append(p.potionSlots()).append(" slots)");
             potions.setText(held.toString());
+            relics.setRun(run);
             updatePotionCard(card, run, p, roomType);
         }
     }
