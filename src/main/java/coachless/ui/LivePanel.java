@@ -1,5 +1,6 @@
 package coachless.ui;
 
+import coachless.GameSessionFramework.Network.PortMapper;
 import coachless.GameSessionFramework.session.GameSession;
 import coachless.data.CurrentRun;
 import coachless.data.LiveRunModel;
@@ -32,7 +33,7 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
     private final List<PlayerView> playerViews = new ArrayList<>();
     private long lastSharedSave = -1;   // saveTime of the last run the host sent to the other players
 
-    // ---- multiplayer ----
+    //  multiplayer
     private static final String CARD_OFF = "off";
     private static final String CARD_SETUP = "setup";
     private static final String CARD_SESSION = "session";
@@ -59,6 +60,9 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
     private final DefaultListModel<String> playersModel = new DefaultListModel<>();
     private final JList<String> playersList = new JList<>(playersModel);
     private String inviteText = "";
+    private final JLabel publicLabel = new JLabel("-");
+    private final JLabel publicNote = new JLabel(" ");
+    private String localInvite = "";   // invite text using the same-network address
 
     public LivePanel(LiveRunModel runModel) {
         super(new BorderLayout(0, 16));
@@ -273,11 +277,16 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
         JButton leaveBtn = new JButton("Leave session");
         leaveBtn.addActionListener(e -> onLeaveClicked());
 
-        JPanel info = new JPanel(new GridLayout(2, 2, 8, 2));
+        JPanel info = new JPanel(new GridLayout(3, 2, 8, 2));
         info.add(new JLabel("Session code:"));
         info.add(codeLabel);
-        info.add(new JLabel("Address:"));
+        info.add(new JLabel("Same network:"));
         info.add(addressLabel);
+        info.add(new JLabel("Over the internet:"));
+        info.add(publicLabel);
+        JPanel infoBox = new JPanel(new BorderLayout(0, 4));
+        infoBox.add(info, BorderLayout.NORTH);
+        infoBox.add(publicNote, BorderLayout.CENTER);
 
         JPanel players = new JPanel(new BorderLayout(0, 2));
         players.add(playersCountLabel, BorderLayout.NORTH);
@@ -289,7 +298,7 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
 
         JPanel card = new JPanel(new BorderLayout(0, 6));
         card.setBorder(BorderFactory.createTitledBorder("Multiplayer session"));
-        card.add(info, BorderLayout.NORTH);
+        card.add(infoBox, BorderLayout.NORTH);
         card.add(players, BorderLayout.CENTER);
         card.add(bottom, BorderLayout.SOUTH);
         return card;
@@ -359,6 +368,7 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
                     showSession(code, address + ":" + port,
                             "Join my STS Coachless game - address " + address
                                     + ", port " + port + ", code " + code);
+                    publicLabel.setText("(only the host needs this)");
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException ex) {
@@ -380,6 +390,9 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
         codeLabel.setText(code);
         addressLabel.setText(address);
         inviteText = invite;
+        localInvite = invite;
+        publicLabel.setText("-");
+        publicNote.setText(" ");
         multiBtn.setSelected(true);
         multiCards.show(multiArea, CARD_SESSION);
     }
@@ -431,6 +444,24 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
                         + ", port " + port + ", code " + code);
         lastSharedSave = -1;   // make sure the first run gets sent
         runModel.setMode(LiveRunModel.Mode.MULTI_HOST);   // read current_run_mp.save
+    }
+
+    @Override
+    public void onPortMapping(PortMapper.Result r) {
+        String pub = r.publicAddress();
+        publicLabel.setText(pub == null ? "unknown" : pub);
+        // <html> makes the label wrap long messages instead of stretching the window
+        publicNote.setText("<html><body style='width:380px'>" + escape(r.message()) + "</body></html>");
+        if (r.ok() && pub != null) {
+            inviteText = localInvite + " (same network) | over the internet: " + pub;
+        } else if (pub != null) {
+            inviteText = localInvite + " (same network). Public address " + pub
+                    + " only works once port " + r.port() + " is forwarded.";
+        }
+    }
+
+    private static String escape(String text) {
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
     @Override
