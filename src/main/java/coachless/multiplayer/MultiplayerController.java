@@ -2,13 +2,12 @@ package coachless.multiplayer;
 
 import coachless.GameSessionFramework.Network.HostServer;
 import coachless.GameSessionFramework.Network.JoinClient;
+import coachless.GameSessionFramework.Network.PortMapper;
 import coachless.GameSessionFramework.Player;
 import coachless.GameSessionFramework.session.GameCodeGenerator;
 import coachless.GameSessionFramework.session.GameSession;
 
 import javax.swing.SwingUtilities;
-
-import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -16,9 +15,7 @@ import java.util.Base64;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.net.DatagramSocket;
-import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
@@ -27,8 +24,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
-import java.net.URI;
-import java.net.URL;
 
 public class MultiplayerController {
 
@@ -47,16 +42,29 @@ public class MultiplayerController {
         // Anything else
         void onMessageReceived(String message);
 
-        // Joined players only.
+        // The host shared the current run (the host's save file text). Joined players only.
         void onRunReceived(String json);
+
+        // Host only: the result of asking the router to open the port (may arrive a few seconds
+        // after onHosting, because finding the router takes a moment). Optional to handle.
+        default void onPortMapping(PortMapper.Result result) {
+        }
     }
 
     private final Listener listener;
     private volatile HostServer hostServer;
     private volatile JoinClient joinClient;
+    private volatile PortMapper portMapper;
+    private final java.util.function.Supplier<PortMapper> mapperFactory;
 
     public MultiplayerController(Listener listener) {
+        this(listener, PortMapper::new);
+    }
+
+    // The second argument lets tests supply a fake router instead of the real network
+    public MultiplayerController(Listener listener, java.util.function.Supplier<PortMapper> mapperFactory) {
         this.listener = listener;
+        this.mapperFactory = mapperFactory;
     }
 
     // Starts hosting
@@ -86,6 +94,22 @@ public class MultiplayerController {
         notifyPlayers(names(session.getPlayers()));
         notifyHosting(code, findLocalAddress(), server.getPort());
         notifyStatus("Hosting - waiting for players");
+        openPortInBackground(server, server.getPort());
+    }
+
+    // Finding the router takes up to a few seconds, so it runs on its own thread and the lobby is
+    // usable straight away (friends on the same network can already join).
+    private void openPortInBackground(HostServer server, int port) {
+        PortMapper mapper = mapperFactory.get();
+        portMapper = mapper;
+        Thread t = new Thread(() -> {
+            PortMapper.Result result = mapper.open(port);
+            if (hostServer == server) {   // ignore the answer if hosting already stopped
+                SwingUtilities.invokeLater(() -> listener.onPortMapping(result));
+            }
+        }, "port-mapper-open");
+        t.setDaemon(true);
+        t.start();
     }
 
 
@@ -102,10 +126,18 @@ public class MultiplayerController {
     public void leaveSession() {
         HostServer server = hostServer;
         JoinClient client = joinClient;
+        PortMapper mapper = portMapper;
         hostServer = null;
         joinClient = null;
+        portMapper = null;
         if (server != null) {
             server.stop();
+        }
+        if (mapper != null) {
+            // talks to the router, which can be slow, so keep it off the Swing thread
+            Thread t = new Thread(mapper::close, "port-mapper-close");
+            t.setDaemon(false);   // let the removal finish even if the app is closing
+            t.start();
         }
         if (client != null) {
             client.close();
@@ -155,16 +187,17 @@ public class MultiplayerController {
     }
 
     private static String findLocalAddress() {
-        try(DatagramSocket socket = new DatagramSocket()){
+        // ask the OS which of this computer's addresses it would use
+        try (DatagramSocket socket = new DatagramSocket()) {
             socket.connect(InetAddress.getByName("8.8.8.8"), 53);
             InetAddress addr = socket.getLocalAddress();
-            if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && !addr.isAnyLocalAddress()) {
+            if (addr instanceof Inet4Address && !addr.isAnyLocalAddress() && !addr.isLoopbackAddress()) {
                 return addr.getHostAddress();
             }
         } catch (Exception ignored) {
-            
+            // no route to the internet (e.g. a LAN with no internet): use the scan below
         }
-        // Fallback to the default address
+        // Fallback: first private IPv4 address on an adapter that is up
         try {
             for (NetworkInterface nic : Collections.list(NetworkInterface.getNetworkInterfaces())) {
                 if (!nic.isUp() || nic.isLoopback() || nic.isVirtual()) {
@@ -180,33 +213,6 @@ public class MultiplayerController {
         }
         return "127.0.0.1";
     }
-    public static String findPublicAddress() {
-    // Standard public API endpoints that return plain-text IP addresses
-    String[] serviceUrls = {
-        "https://amazonaws.com",
-        "https://ipify.org",
-        "https://icanhazip.com"
-    };
-
-    for (String serviceUrl : serviceUrls) {
-        try {
-            URL url = URI.create(serviceUrl).toURL();
-            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-            connection.setConnectTimeout(3000); // 3-second timeout
-            connection.setReadTimeout(3000);
-
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()))) {
-                String ip = reader.readLine();
-                if (ip != null && !ip.trim().isEmpty()) {
-                    return ip.trim();
-                }
-            }
-        } catch (Exception e) {
-            // Silently try the next fallback service if one is down
-        }
-    }
-    return "Could not resolve public IP";
-}
 
     // Host only: sends the run (the host's current_run_mp.save text) to every joined player.
     // Players who join later get the latest one automatically.
@@ -232,7 +238,6 @@ public class MultiplayerController {
         }
     }
 
-    // save file is multi-line JSON, but messages are one line each
     // gzip-compressed and Base64-encoded into a single line.
     private static String pack(String text) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
