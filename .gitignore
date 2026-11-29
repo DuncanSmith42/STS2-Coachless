@@ -1,0 +1,20 @@
+# Maven build output
+target/
+
+# Editor files (VS Code, IntelliJ, Eclipse)
+.vscode/
+.idea/
+*.iml
+.classpath
+.project
+.settings/
+bin/
+
+# Java
+*.class
+*.log
+hs_err_pid*
+
+# OS junk
+.DS_Store
+Thumbs.db

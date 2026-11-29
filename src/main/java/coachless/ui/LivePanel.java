@@ -6,7 +6,6 @@ import coachless.data.CurrentRun;
 import coachless.data.LiveRunModel;
 import coachless.data.Names;
 import coachless.multiplayer.MultiplayerController;
-import coachless.ui.RelicsPanel;
 
 import javax.swing.*;
 import java.awt.*;
@@ -110,7 +109,6 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
     private void refresh() {
         CurrentRun run = runModel.current();
         if (run == null) {
-            // relics.setRun(null);
             runLine.setText(" ");
             status.setText(emptyMessage());
             syncPlayerViews(0);
@@ -545,7 +543,7 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
             }
             held.append("  (").append(p.potions().size()).append("/").append(p.potionSlots()).append(" slots)");
             potions.setText(held.toString());
-            relics.setRun(run);
+            relics.setRelics(p.relicsIds(), p.characterId());
             updatePotionCard(card, run, p, roomType);
         }
     }
