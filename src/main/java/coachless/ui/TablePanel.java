@@ -12,6 +12,7 @@ import javax.swing.table.DefaultTableModel;
 import javax.swing.table.TableRowSorter;
 import java.awt.*;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
@@ -41,6 +42,12 @@ public class TablePanel extends JPanel {
         JTable table = new JTable(model);
         sorter = new TableRowSorter<>(model);
         table.setRowSorter(sorter);
+        // every number column keeps its "-" (missing) rows at the bottom, whichever way it's sorted
+        for (int c = 0; c < types.length; c++) {
+            if (types[c] == Double.class) {
+                sorter.setComparator(c, new MissingLastComparator(sorter, c));
+            }
+        }
         sorter.setSortKeys(List.of(new RowSorter.SortKey(sortColumn, SortOrder.DESCENDING)));
         table.setFillsViewportHeight(true);
         table.setRowHeight(Math.max(table.getRowHeight(), 28));
@@ -115,5 +122,53 @@ public class TablePanel extends JPanel {
     private void applySearch() {
         String text = search.getText().trim();
         sorter.setRowFilter(text.isEmpty() ? null : RowFilter.regexFilter("(?i)" + Pattern.quote(text), 0));
+    }
+
+    // puts "-" at the bottom.
+    // flip it first, the two flips cancel out and the "-" rows stay last.
+    private static class MissingLastComparator implements Comparator<Double> {
+        private final TableRowSorter<?> sorter;
+        private final int column;
+
+        MissingLastComparator(TableRowSorter<?> sorter, int column) {
+            this.sorter = sorter;
+            this.column = column;
+        }
+
+        @Override
+        public int compare(Double a, Double b) {
+            boolean aMissing = Double.isNaN(a);
+            boolean bMissing = Double.isNaN(b);
+
+            if (!aMissing && !bMissing) {
+                return Double.compare(a, b);   // two real numbers: normal order
+            }
+            if (aMissing && bMissing) {
+                return 0;                      // both "-": treat as equal
+            }
+
+            // exactly one is missing; in low -> high order, missing should count as the bigger one
+            int missingLast;
+            if (aMissing) {
+                missingLast = 1;
+            } else {
+                missingLast = -1;
+            }
+
+            if (isDescending()) {
+                return -missingLast;           // pre-flip, sorter will flip it back
+            }
+            return missingLast;
+        }
+
+        // Looks up which direction this column is currently sorted in
+        private boolean isDescending() {
+            for (RowSorter.SortKey key : sorter.getSortKeys()) {
+                if (key.getColumn() == column) {
+                    return key.getSortOrder() == SortOrder.DESCENDING;
+                }
+            }
+            return false;
+        }
     }
 }
