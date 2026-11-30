@@ -270,20 +270,30 @@ public class BattleView extends JPanel {
                 planTip("Max damage to " + e.name() + ": " + p.damage()
                         + (lethal ? " (kills it)" : " (it has " + (e.hp() + e.block()) + " HP + block)"), p));
         chip.setAlignmentX(LEFT_ALIGNMENT);
-        chip.setMaximumSize(chip.getPreferredSize());
         return chip;
     }
 
     // A small "Label value" pill; hover shows the tooltip.
     private static JComponent statChip(String label, String value, Color accent, String tooltip) {
-        JLabel l = new JLabel("<html><span style='color:#9AA4B2'>" + GameText.esc(label) + "</span>&nbsp; <b>"
-                + GameText.esc(value) + "</b></html>");
-        l.setFont(l.getFont().deriveFont(pt(12f)));
+        JPanel chip = new JPanel(new FlowLayout(FlowLayout.LEFT, px(5), 0)) {
+            @Override public Dimension getMaximumSize() { return getPreferredSize(); }
+        };
+        chip.setOpaque(false);
+        JLabel name = new JLabel(label);
+        name.setFont(name.getFont().deriveFont(pt(12f)));
+        name.setForeground(new Color(0x9AA4B2));
+        JLabel val = new JLabel(value);
+        val.setFont(val.getFont().deriveFont(Font.BOLD, pt(12f)));
+        chip.add(name);
+        chip.add(val);
         Color edge = accent == null ? new Color(0x5A6170) : accent;
-        l.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(edge, 1, true),
-                BorderFactory.createEmptyBorder(px(2), px(6), px(2), px(6))));
-        l.setToolTipText(tooltip.startsWith("<html>") ? tooltip : "<html>" + tooltip + "</html>");
-        return l;
+        chip.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(edge, 1, true),
+                BorderFactory.createEmptyBorder(px(2), px(1), px(2), px(1))));
+        String tip = tooltip.startsWith("<html>") ? tooltip : "<html>" + tooltip + "</html>";
+        chip.setToolTipText(tip);
+        name.setToolTipText(tip);
+        val.setToolTipText(tip);
+        return chip;
     }
 
     // "Draw 12" followed by one small chip per different card ("Strike x4"), wrapping onto more lines.
