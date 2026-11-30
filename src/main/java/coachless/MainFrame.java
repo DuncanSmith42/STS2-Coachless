@@ -9,13 +9,17 @@ import coachless.ui.ComparePanel;
 import coachless.ui.LivePanel;
 import coachless.ui.SourcesBar;
 import coachless.ui.MapPanel;
-import coachless.ui.CardPanel;
+import coachless.ui.CardStatsPanel;
 import coachless.ui.MonsterPanel;
+import coachless.ui.RelicStatsPanel;
 import coachless.data.ProgressFileType;
 
 import javax.swing.*;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
+
+// not used after being able to scan history files
+// card stats from save file
 
 public class MainFrame extends JFrame {
 
@@ -31,7 +35,8 @@ public class MainFrame extends JFrame {
         JTabbedPane tabs = new JTabbedPane();
         tabs.addTab("Compare", new ComparePanel(personal, new GlobalStats()));
         tabs.addTab("Monsters", new MonsterPanel(saves));
-        tabs.addTab("Cards", new CardPanel(saves));
+        tabs.addTab("Cards", new CardStatsPanel());
+        tabs.addTab("Relics", new RelicStatsPanel());
         tabs.addTab("Live Run", new LivePanel(runModel));
         tabs.addTab("Map", new MapPanel(runModel));
 
