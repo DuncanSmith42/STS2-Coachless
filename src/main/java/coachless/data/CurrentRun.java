@@ -83,9 +83,9 @@ public final class CurrentRun {
             Map<String, Object> a = Json.map(o);
             Map<String, Object> rooms = Json.map(a.get("rooms"));
             actInfos.add(new ActInfo(Json.str(a, "id", ""),
-                    Json.str(rooms, "boss_id", ""), 
-                    Json.str(rooms, "second_boss_id", ""),
-                    Json.str(rooms, "ancient_id", "")));
+                Json.str(rooms, "boss_id", ""), 
+                Json.str(rooms, "second_boss_id", ""),
+                Json.str(rooms, "ancient_id", "")));
         }
         acts = actInfos;
  
