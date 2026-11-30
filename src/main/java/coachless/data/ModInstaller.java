@@ -10,10 +10,10 @@ import java.util.prefs.Preferences;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * Installs the bundled CoachlessLive into the game's mods folder, so the player never copies files by hand.
- * The mod files ship inside this app, in src/main/resources/mod/ (CoachlessLive.json and CoachlessLive.dll).
- */
+
+// Installs the bundled CoachlessLive into the game's mods folder, so the player never copies files by hand.
+// The mod files ship inside this app, in src/main/resources/mod/ (CoachlessLive.json and CoachlessLive.dll).
+
 public final class ModInstaller {
     public enum Status { NO_BUNDLED_FILES, GAME_NOT_FOUND, NOT_INSTALLED, OUTDATED, INSTALLED }
 
@@ -30,12 +30,12 @@ public final class ModInstaller {
         if (gameDir == null) gameDir = detect();
     }
 
-    /** For tests: use this game folder. */
+    // For tests: use this game folder.
     public ModInstaller(Path gameDir) { this.gameDir = gameDir; }
 
     public Path gameDir() { return gameDir; }
 
-    /** The player picked the game folder by hand (when we couldn't find it). Returns false if it doesn't look right. */
+    // The player picked the game folder by hand (when we couldn't find it). Returns false if it doesn't look right.
     public boolean setGameDir(Path dir) {
         if (!looksLikeGame(dir)) return false;
         gameDir = dir;
@@ -69,13 +69,13 @@ public final class ModInstaller {
 
     private Path modDir() { return gameDir.resolve("mods").resolve(MOD_NAME); }
 
-    // ---- finding the game ------------------------------------------------
+    // finding the game
 
     private static boolean looksLikeGame(Path dir) {
         return dir != null && Files.isDirectory(dir);
     }
 
-    /** Looks in the usual Steam places, including extra library folders listed in libraryfolders.vdf. */
+    // Looks in the usual Steam places, including extra library folders listed in libraryfolders.vdf.
     static Path detect() {
         List<Path> steamRoots = new ArrayList<>();
         String home = System.getProperty("user.home", "");
@@ -101,7 +101,7 @@ public final class ModInstaller {
         return null;
     }
 
-    // ---- versions --------------------------------------------------------
+    // versions
 
     private static String bundledVersion() {
         try (InputStream in = ModInstaller.class.getResourceAsStream("/mod/" + FILES[0])) {
