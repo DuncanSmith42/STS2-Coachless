@@ -19,6 +19,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+// The fight as it is right now, drawn from the CoachlessLive mod's file:
+// enemies on top (picture, HP + block, buffs/debuffs, and to the right their intent and move pattern),
+// and your side (picture, HP, block, energy, powers, hand and piles), which LivePanel shows under your player.
+// When there is no fight it shrinks to one line, with an install button if the mod isn't installed yet.
 public class BattleView extends JPanel {
     private static final Color ATTACK = new Color(0xF87171);
     private static final Color SKILL = new Color(0x7C9CFF);
@@ -41,10 +45,12 @@ public class BattleView extends JPanel {
     private final JButton installBtn = new JButton("Install combat tracker");
     private final JButton folderBtn = new JButton("Change game folder...");
     private final JLabel emptyLabel = new JLabel(" ");
-    private final JPanel enemiesBox = new JPanel(new WrapLayout(FlowLayout.LEFT, 12, 12));
-    private final JPanel playerBox = new RoundPanel(new BorderLayout(16, 0));
-    private Pile shownPile = Pile.HAND;
-    private int ascension; //enemies hit harder from Ascension 9
+    private final JPanel enemiesBox = new JPanel(new WrapLayout(FlowLayout.LEFT, 8, 6));
+    private final JPanel playerBox = new RoundPanel(new BorderLayout(12, 0));
+    private int ascension;  // from the run's save file; enemies hit harder from Ascension 9
+    private record Seen(int round, String moveId) { } // keeping track of the enemy moves
+    private final Map<Integer, Seen> lastMoves = new java.util.HashMap<>();
+    private static double scale = 1.0;   // 1 = normal size; LivePanel sets it from the window size
 
     public BattleView(CombatWatcher watcher, ModInstaller installer) {
         this.watcher = watcher;
@@ -78,7 +84,6 @@ public class BattleView extends JPanel {
         top.setMaximumSize(new Dimension(Integer.MAX_VALUE, top.getPreferredSize().height));
 
         enemiesBox.setOpaque(false);
-        playerBox.setBorder(BorderFactory.createEmptyBorder(14, 14, 14, 14));
 
         for (JComponent c : new JComponent[] { top, emptyLabel, enemiesBox, playerBox }) {
             c.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -87,6 +92,7 @@ public class BattleView extends JPanel {
         add(Box.createVerticalStrut(6));
         add(emptyLabel);
         add(enemiesBox);
+        // playerBox is not added here: LivePanel puts it under the player it belongs to (see playerPanel())
 
         watcher.addListener(this::refresh);
         refresh();
@@ -99,14 +105,28 @@ public class BattleView extends JPanel {
     // Your side of the fight (picture, HP, energy, powers, hand and piles). LivePanel places it under your player.
     public JComponent playerPanel() { return playerBox; }
 
-    // Enemies use their Ascension damage numbers (monsters.json "ascension") from Ascension 9 up. */
+    // Sizes everything by this factor (1 = normal). Returns true if it changed enough to redraw.
+    public boolean setScale(double s) {
+        if (Math.abs(s - scale) < 0.03) return false;
+        scale = s;
+        refresh();
+        return true;
+    }
+
+    // A size in pixels at the current scale. Other panels (relics, potions) use these too.
+    public static int px(int v) { return (int) Math.round(v * scale); }
+
+    // A font size at the current scale.
+    public static float pt(float size) { return (float) (size * scale); }
+
+    // Enemies use their Ascension damage numbers (monsters.json "ascension") from Ascension 9 up.
     public void setAscension(int level) {
         if (level == ascension) return;
         ascension = level;
         refresh();
     }
 
-    // The character in the current fight
+    // The character in the current fight, e.g. IRONCLAD, or null when there is no fight.
     public String fightCharacter() {
         CombatState s = watcher.current();
         return s == null ? null : GameData.bareId(s.character);
@@ -114,20 +134,31 @@ public class BattleView extends JPanel {
 
     private void refresh() {
         updateInstallRow();
+        playerBox.setBorder(BorderFactory.createEmptyBorder(px(8), px(10), px(8), px(10)));
         CombatState s = watcher.current();
         enemiesBox.removeAll();
         playerBox.removeAll();
 
         boolean fight = s != null;
-        emptyLabel.setVisible(!fight);
-        enemiesBox.setVisible(fight);
+        CombatState rewards = fight ? null : watcher.rewardScreen();
+        emptyLabel.setVisible(!fight && rewards == null);
+        enemiesBox.setVisible(fight || rewards != null);
         playerBox.setVisible(fight);
-        if (!fight) {
+        if (rewards != null) {
+            lastMoves.clear();
+            turnLabel.setText("Rewards");
+            enemiesBox.add(new RewardsView(rewards.rewards));
+        } else if (!fight) {
+            lastMoves.clear();
             turnLabel.setText(" ");
             emptyLabel.setText(emptyMessage());
         } else {
             turnLabel.setText("Turn " + s.round + "  -  " + (s.enemyTurn ? "enemy turn" : "your turn"));
-            for (CombatState.Enemy e : s.enemies) enemiesBox.add(new EnemyView(e, s.powers, ascension >= 9));
+            for (CombatState.Enemy e : s.enemies) {
+                Map<String, Object> info = GameData.monster(e.id(), e.name());
+                Map<String, Object> current = trackMove(e, info, s);
+                enemiesBox.add(new EnemyView(e, info, current, s.powers, ascension >= 9));
+            }
             buildPlayer(s);
         }
         revalidate();
@@ -154,76 +185,67 @@ public class BattleView extends JPanel {
     // ================= player ==================================================
 
     private void buildPlayer(CombatState s) {
-        // left column: picture, HP, energy, powers
-        JPanel col = column();
+        // left: small picture + name + energy, HP bar, powers
         String charId = GameData.bareId(s.character);
         BufferedImage portrait = GameImages.get("characters", charId.toLowerCase(Locale.ROOT));
-        col.add(new Portrait(portrait, pretty(charId), 150, 150));
+        JPanel col = column();
+        col.add(nameRow(new Portrait(portrait, pretty(charId), px(40), px(40)), pretty(charId), new EnergyBadge(s.energy)));
         col.add(gap(4));
-        JLabel name = new JLabel(pretty(charId));
-        name.setFont(name.getFont().deriveFont(Font.BOLD, 13f));
-        name.setAlignmentX(LEFT_ALIGNMENT);
-        col.add(name);
-        col.add(gap(4));
-        col.add(new HpBar(s.hp, s.maxHp, s.block, 150));
-        col.add(gap(6));
-        col.add(new EnergyBadge(s.energy));
+        col.add(new HpBar(s.hp, s.maxHp, s.block, px(150)));
         if (!s.powers.isEmpty()) {
-            col.add(gap(6));
-            col.add(powerRow(s.powers, 150));
+            col.add(gap(4));
+            col.add(powerRow(s.powers, px(150)));
         }
 
-        // right side: pile tabs + cards
-        JPanel tabs = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
-        tabs.setOpaque(false);
-        ButtonGroup group = new ButtonGroup();
-        JPanel cards = new JPanel(new WrapLayout(FlowLayout.LEFT, 8, 8));
-        cards.setOpaque(false);
-        for (Pile p : Pile.values()) {
-            List<CombatState.Card> list = pile(s, p);
-            JToggleButton b = new JToggleButton(label(p) + "  " + list.size());
-            b.putClientProperty("JButton.buttonType", "roundRect");
-            b.setFocusable(false);
-            b.setSelected(p == shownPile);
-            b.addActionListener(e -> {
-                shownPile = p;
-                fillCards(cards, s);
-            });
-            group.add(b);
-            tabs.add(b);
+        // right: the hand as small cards, then every pile as one line of names (no clicking needed)
+        JPanel right = column();
+        JPanel hand = new JPanel(new WrapLayout(FlowLayout.LEFT, 4, 0));
+        hand.setOpaque(false);
+        hand.setAlignmentX(LEFT_ALIGNMENT);
+        if (s.hand.isEmpty()) {
+            JLabel none = new JLabel("Hand is empty.");
+            none.setForeground(muted());
+            hand.add(none);
         }
-        fillCards(cards, s);
-
-        JPanel right = new JPanel(new BorderLayout(0, 10));
-        right.setOpaque(false);
-        right.add(tabs, BorderLayout.NORTH);
-        right.add(cards, BorderLayout.CENTER);
+        for (CombatState.Card c : s.hand) hand.add(new CardTile(c, 1, true));
+        right.add(hand);
+        right.add(gap(4));
+        for (Pile p : new Pile[] { Pile.DRAW, Pile.DISCARD, Pile.EXHAUST }) right.add(pileRow(label(p), pile(s, p)));
 
         playerBox.add(col, BorderLayout.WEST);
         playerBox.add(right, BorderLayout.CENTER);
     }
 
-    private void fillCards(JPanel box, CombatState s) {
-        box.removeAll();
-        List<CombatState.Card> list = pile(s, shownPile);
-        if (list.isEmpty()) {
-            JLabel none = new JLabel(label(shownPile) + " is empty.");
-            none.setForeground(muted());
-            box.add(none);
-        } else if (shownPile == Pile.HAND) {
-            for (CombatState.Card c : list) box.add(new CardTile(c, 1, true));
-        } else {
-            // same card several times -> one tile with a count
-            Map<String, List<CombatState.Card>> groups = new LinkedHashMap<>();
-            for (CombatState.Card c : list) {
-                groups.computeIfAbsent(c.name() + (c.upgraded() ? "+" : ""), k -> new ArrayList<>()).add(c);
-            }
-            for (List<CombatState.Card> g : groups.values()) box.add(new CardTile(g.get(0), g.size(), false));
+    // "Draw 12" followed by one small chip per different card ("Strike x4"), wrapping onto more lines.
+    private static JComponent pileRow(String title, List<CombatState.Card> cards) {
+        JPanel row = new JPanel(new WrapLayout(FlowLayout.LEFT, 4, 2));
+        row.setOpaque(false);
+        row.setAlignmentX(LEFT_ALIGNMENT);
+        JLabel t = new JLabel(title + " " + cards.size());
+        t.setFont(t.getFont().deriveFont(Font.BOLD, pt(11f)));
+        t.setForeground(muted());
+        t.setPreferredSize(new Dimension(px(68), t.getPreferredSize().height));
+        row.add(t);
+        Map<String, List<CombatState.Card>> groups = new LinkedHashMap<>();
+        for (CombatState.Card c : cards) {
+            groups.computeIfAbsent(c.name() + (c.upgraded() ? "+" : ""), k -> new ArrayList<>()).add(c);
         }
-        box.revalidate();
-        box.repaint();
-        // the parent BoxLayout needs to learn the new height
-        SwingUtilities.invokeLater(playerBox::revalidate);
+        for (List<CombatState.Card> g : groups.values()) row.add(new CardChip(g.get(0), g.size()));
+        return row;
+    }
+
+    // Picture, bold name and an optional extra (energy) in one short row.
+    private static JComponent nameRow(JComponent picture, String name, JComponent extra) {
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        row.setOpaque(false);
+        row.setAlignmentX(LEFT_ALIGNMENT);
+        row.add(picture);
+        JLabel l = new JLabel(name);
+        l.setFont(l.getFont().deriveFont(Font.BOLD, pt(13f)));
+        row.add(l);
+        if (extra != null) row.add(extra);
+        row.setMaximumSize(row.getPreferredSize());
+        return row;
     }
 
     private static List<CombatState.Card> pile(CombatState s, Pile p) {
@@ -246,41 +268,35 @@ public class BattleView extends JPanel {
 
     // ================= enemies =================================================
 
-    /** One enemy: picture/HP/powers on the left, intent and move pattern on the right. */
+    // One enemy: picture/HP/powers on the left, intent and move pattern on the right.
     private static class EnemyView extends RoundPanel {
-        EnemyView(CombatState.Enemy e, List<CombatState.Power> playerPowers, boolean ascDamage) {
-            super(new BorderLayout(14, 0));
-            setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 14));
-            Map<String, Object> info = GameData.monster(e.id(), e.name());
+        EnemyView(CombatState.Enemy e, Map<String, Object> info, Map<String, Object> current,List<CombatState.Power> playerPowers, boolean ascDamage) {
+            super(new BorderLayout(10, 0));
+            setBorder(BorderFactory.createEmptyBorder(px(8), px(10), px(8), px(10)));
 
             JPanel col = column();
             BufferedImage img = GameImages.get("monsters", GameData.imageName(info, e.id()),
                     GameData.bareId(e.id()).toLowerCase(Locale.ROOT));
-            col.add(new Portrait(img, e.name(), 140, 140));
+            col.add(nameRow(new Portrait(img, e.name(), px(40), px(40)), e.name(), null));
             col.add(gap(4));
-            JLabel name = new JLabel(e.name());
-            name.setFont(name.getFont().deriveFont(Font.BOLD, 13f));
-            col.add(name);
-            col.add(gap(4));
-            col.add(new HpBar(e.hp(), e.maxHp(), e.block(), 140));
+            col.add(new HpBar(e.hp(), e.maxHp(), e.block(), px(140)));
             if (!e.powers().isEmpty()) {
-                col.add(gap(6));
-                col.add(powerRow(e.powers(), 140));
+                col.add(gap(4));
+                col.add(powerRow(e.powers(), px(140)));
             }
             add(col, BorderLayout.WEST);
-            add(intentColumn(e, info, playerPowers, ascDamage), BorderLayout.CENTER);
+            add(intentColumn(e, info, current, playerPowers, ascDamage), BorderLayout.CENTER);
         }
 
         @Override public Dimension getPreferredSize() {
             Dimension d = super.getPreferredSize();
-            return new Dimension(Math.max(d.width, 380), d.height);
+            return new Dimension(Math.max(d.width, px(300)), d.height);
         }
     }
 
-    private static JPanel intentColumn(CombatState.Enemy e, Map<String, Object> info, List<CombatState.Power> playerPowers, boolean ascDamage) {
+    private static JPanel intentColumn(CombatState.Enemy e, Map<String, Object> info, Map<String, Object> current, 
+            List<CombatState.Power> playerPowers, boolean ascDamage) {
         JPanel col = column();
-        col.add(caption("INTENT"));
-        col.add(gap(4));
         JPanel now = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
         now.setOpaque(false);
         if (e.intents().isEmpty()) {
@@ -288,7 +304,7 @@ public class BattleView extends JPanel {
             l.setForeground(muted());
             now.add(l);
         }
-        for (CombatState.Intent i : e.intents()) now.add(new IntentIcon(i.type(), i.damage(), i.hits(), 40, true));
+        for (CombatState.Intent i : e.intents()) now.add(new IntentIcon(i.type(), i.damage(), i.hits(), px(28), true));
         now.setAlignmentX(LEFT_ALIGNMENT);
         col.add(now);
 
@@ -296,17 +312,20 @@ public class BattleView extends JPanel {
         for (Object o : Json.list(info.get("moves"))) moves.add(Json.map(o));
         if (moves.isEmpty()) return col;
 
-        col.add(gap(10));
-        col.add(caption("MOVES"));
-        col.add(gap(2));
-        Map<String, Object> current = currentMove(moves, e.intents());
+        col.add(gap(4));
         Pattern pattern = pattern(info, moves);
-        Damage dmg = Damage.of(e, playerPowers, ascDamage);
-        for (Map<String, Object> m : pattern.order) col.add(moveRow(m, m == current, dmg));
-        if (!pattern.footer.isEmpty()) {
-            JLabel f = new JLabel(pattern.footer);
+        Forecast forecast = Forecast.of(e, playerPowers, ascDamage, info, moves, current);
+        for (Map<String, Object> m : pattern.order) {
+            col.add(moveRow(m, m == current, forecast.damage(m), forecast.turnsAhead(m)));
+        }
+
+        // the footer describes the loop the enemy is in now (from the current move), else the pattern from the start
+        String footer = current == null ? "" : loopText(Forecast.sequence(info, moves, current, 12));
+        if (footer.isEmpty()) footer = pattern.footer;
+        if (!footer.isEmpty()) {
+            JLabel f = new JLabel(footer);
             f.setForeground(muted());
-            f.setFont(f.getFont().deriveFont(11f));
+            f.setFont(f.getFont().deriveFont(pt(11f)));
             f.setAlignmentX(LEFT_ALIGNMENT);
             col.add(gap(2));
             col.add(f);
@@ -314,8 +333,8 @@ public class BattleView extends JPanel {
         return col;
     }
 
-    private static JComponent moveRow(Map<String, Object> move, boolean current, Damage dmg) {
-        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 1)) {
+    private static JComponent moveRow(Map<String, Object> move, boolean current, Damage dmg, int turnsAhead) {
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 3, 0)) {
             @Override protected void paintComponent(Graphics g0) {
                 if (current) {
                     Graphics2D g = (Graphics2D) g0.create();
@@ -331,7 +350,7 @@ public class BattleView extends JPanel {
         };
         row.setOpaque(false);
         String intent = Json.str(move, "intent", "Unknown");
-        for (String part : intent.split("\\s*\\+\\s*")) row.add(new IntentIcon(part, 0, 0, 18, false));
+        for (String part : intent.split("\\s*\\+\\s*")) row.add(new IntentIcon(part, 0, 0, px(15), false));
 
         StringBuilder text = new StringBuilder("<html>");
         if (current) text.append("<b>");
@@ -339,10 +358,11 @@ public class BattleView extends JPanel {
         if (current) text.append("</b>");
         String numbers = moveNumbers(move, dmg);
         if (!numbers.isEmpty()) text.append("&nbsp;&nbsp;<span style='color:#9AA4B2'>").append(numbers).append("</span>");
+        if (!current && turnsAhead == 1) text.append("&nbsp;&nbsp;<span style='color:#7C9CFF'>next</span>");
         JLabel l = new JLabel(text.append("</html>").toString());
-        l.setFont(l.getFont().deriveFont(12f));
+        l.setFont(l.getFont().deriveFont(pt(11f)));
         row.add(l);
-        row.setToolTipText(moveTooltip(move, dmg));
+        row.setToolTipText(moveTooltip(move, dmg, current ? 0 : turnsAhead));
         row.setAlignmentX(LEFT_ALIGNMENT);
         return row;
     }
@@ -370,15 +390,18 @@ public class BattleView extends JPanel {
         return String.join(", ", parts);
     }
 
-    private static String moveTooltip(Map<String, Object> move, Damage calc) {
+    private static String moveTooltip(Map<String, Object> move, Damage calc, int turnsAhead) {
         StringBuilder sb = new StringBuilder();
+        if (turnsAhead == 1) sb.append("Next turn\n");
+        else if (turnsAhead > 1) sb.append("In ").append(turnsAhead).append(" turns, if it follows the pattern\n");
+        else if (turnsAhead < 0) sb.append("Order unknown: worked out as if it comes next\n");
         int base = calc.base(move);
         if (base >= 0) {
             int hits = calc.hits(move);
             String x = hits > 1 ? "x" + hits : "";
             sb.append("Base damage ").append(base).append(x);
             String why = calc.explain();
-            if (!why.isEmpty()) sb.append("\nRight now ").append(calc.apply(base)).append(x).append(" (").append(why).append(")");
+            if (!why.isEmpty()) sb.append("\nWhen it happens: ").append(calc.apply(base)).append(x).append(" (").append(why).append(")");
             if (calc.ascension()) sb.append("\nAscension 9+ numbers");
         }
         return GameText.tooltip(Json.str(move, "name", "?"), Json.str(move, "intent", ""), sb.toString());
@@ -386,16 +409,9 @@ public class BattleView extends JPanel {
 
     // What a move's damage would be right now, the way the game works it out:
     // (base + the enemy's Strength), x0.75 if the enemy is Weak, x1.5 if you are Vulnerable, rounded down.
-    // It also checks the move the enemy is showing to tell whether this run uses the Ascension numbers.
+    // The base is the "ascension" number from monsters.json on Ascension 9+, else the "normal" one.
     private record Damage(int strength, boolean weak, boolean vulnerable, boolean ascension) {
-        static Damage of(CombatState.Enemy e, List<CombatState.Power> playerPowers, boolean ascDamage) {
-            int str = amount(e.powers(), "STRENGTH");
-            boolean weak = amount(e.powers(), "WEAK") > 0;
-            boolean vuln = amount(playerPowers, "VULNERABLE") > 0;
-            return new Damage(str, weak, vuln, ascDamage);
-        }
-
-        /** Base damage per hit from monsters.json, or -1 if the move doesn't attack. */
+        // Base damage per hit from monsters.json, or -1 if the move doesn't attack.
         int base(Map<String, Object> move) {
             Map<String, Object> d = Json.map(move.get("damage"));
             if (ascension && d.get("ascension") instanceof Number a) return a.intValue();
@@ -423,7 +439,7 @@ public class BattleView extends JPanel {
             return String.join(", ", parts);
         }
 
-        /** Amount of a power by id (STRENGTH or STRENGTH_POWER) or name, 0 if missing. */
+        // Amount of a power by id (STRENGTH or STRENGTH_POWER) or name, 0 if missing.
         private static int amount(List<CombatState.Power> powers, String key) {
             for (CombatState.Power p : powers) {
                 String id = GameData.bareId(p.id());
@@ -434,32 +450,168 @@ public class BattleView extends JPanel {
         }
     }
 
-    /** Which listed move matches what the enemy shows right now (null if we can't tell). */
-    private static Map<String, Object> currentMove(List<Map<String, Object>> moves, List<CombatState.Intent> intents) {
-        if (intents.isEmpty()) return null;
+    // Each move's damage on the turn it will actually happen. Starting from the move the enemy shows now and
+    // following the pattern in monsters.json:
+    // - Strength the enemy gives itself on earlier turns is added (and Ritual: +amount Strength every turn after)
+    // - Weak on the enemy and Vulnerable on you only count while they last (they drop by 1 every round)
+    // - Vulnerable the enemy puts on you on earlier turns counts for the turns it lasts
+    // Moves whose turn can't be worked out (order varies) are treated as coming next turn.
+    private static final class Forecast {
+        private final Map<Map<String, Object>, Integer> turns = new java.util.IdentityHashMap<>();
+        private final Map<Map<String, Object>, Damage> damage = new java.util.IdentityHashMap<>();
+
+        static Forecast of(CombatState.Enemy e, List<CombatState.Power> playerPowers, boolean asc,
+                           Map<String, Object> info, List<Map<String, Object>> moves, Map<String, Object> current) {
+            Forecast f = new Forecast();
+            int str = Damage.amount(e.powers(), "STRENGTH");
+            int ritual = Damage.amount(e.powers(), "RITUAL");
+            int weak = Damage.amount(e.powers(), "WEAK");
+            int vuln = Damage.amount(playerPowers, "VULNERABLE");
+
+            List<Map<String, Object>> seq = current == null ? List.of() : sequence(info, moves, current, 8);
+            for (int t = 0; t < seq.size(); t++) f.turns.putIfAbsent(seq.get(t), t);
+            for (Map<String, Object> m : moves) {
+                Integer t = f.turns.get(m);
+                if (t != null) {
+                    f.damage.put(m, at(t, seq.subList(0, t), str, ritual, weak, vuln, asc));
+                } else if (current != null) {
+                    f.damage.put(m, at(1, List.of(current), str, ritual, weak, vuln, asc));
+                } else {
+                    f.damage.put(m, at(0, List.of(), str, ritual, weak, vuln, asc));   // no idea where we are: use now
+                }
+            }
+            return f;
+        }
+
+        Damage damage(Map<String, Object> move) { return damage.get(move); }
+
+        // 0 = this turn, 1 = next turn, ...; -1 = unknown
+        int turnsAhead(Map<String, Object> move) { return turns.getOrDefault(move, -1); }
+
+        // The enemy's numbers t turns from now, after the moves in "before" (one per turn, starting this turn).
+        private static Damage at(int t, List<Map<String, Object>> before, int str, int ritual, int weak, int vuln,
+                                 boolean asc) {
+            int s = str + ritual * t;
+            boolean vulnerable = vuln > t;
+            for (int j = 0; j < before.size(); j++) {
+                for (Object o : Json.list(before.get(j).get("powers"))) {
+                    Map<String, Object> p = Json.map(o);
+                    String id = GameData.bareId(Json.str(p, "power_id", ""));
+                    boolean onSelf = !"player".equals(Json.str(p, "target", ""));
+                    int amt = p.get("amount") instanceof Number n ? n.intValue() : 0;
+                    if (onSelf && id.equals("STRENGTH")) s += amt;
+                    if (onSelf && id.equals("RITUAL")) s += amt * Math.max(0, t - j - 1);
+                    if (!onSelf && id.equals("VULNERABLE") && t > j && t <= j + amt) vulnerable = true;
+                }
+            }
+            return new Damage(s, weak > t, vulnerable, asc);
+        }
+
+        // The moves in the order they will come, starting with the current one, following the "next" links.
+        private static List<Map<String, Object>> sequence(Map<String, Object> info, List<Map<String, Object>> moves,
+                                                          Map<String, Object> current, int max) {
+            Map<String, Map<String, Object>> moveById = new LinkedHashMap<>();
+            for (Map<String, Object> m : moves) moveById.put(Json.str(m, "id", ""), m);
+            Map<String, Map<String, Object>> stateById = new LinkedHashMap<>();
+            Map<String, Object> st = null;
+            for (Object o : Json.list(Json.map(info.get("attack_pattern")).get("states"))) {
+                Map<String, Object> state = Json.map(o);
+                stateById.put(Json.str(state, "id", ""), state);
+                if (st == null && Json.str(current, "id", "").equals(Json.str(state, "move_id", ""))) st = state;
+            }
+            List<Map<String, Object>> out = new ArrayList<>();
+            while (st != null && out.size() < max) {
+                Map<String, Object> m = moveById.get(Json.str(st, "move_id", ""));
+                if (m == null) break;
+                out.add(m);
+                String next = Json.str(st, "next", "");
+                st = next.isEmpty() ? null : stateById.get(next);
+            }
+            if (out.isEmpty()) out.add(current);
+            return out;
+        }
+    }
+
+    // "Repeats: Crush -> Beast Cry -> Stomp" for the part of the sequence that loops, or "" if it doesn't loop.
+    private static String loopText(List<Map<String, Object>> seq) {
+        for (int k = 1; k < seq.size(); k++) {
+            int r = seq.subList(0, k).indexOf(seq.get(k));
+            if (r < 0) continue;
+            if (k - r == 1) return "Then " + Json.str(seq.get(r), "name", "?") + " every turn";
+            List<String> names = new ArrayList<>();
+            for (Map<String, Object> m : seq.subList(r, k)) names.add(Json.str(m, "name", "?"));
+            return "Repeats: " + String.join(" -> ", names);
+        }
+        return "";
+    }
+
+    // Works out which move the enemy is doing now and remembers it, so next turn we know what should follow.
+    private Map<String, Object> trackMove(CombatState.Enemy e, Map<String, Object> info, CombatState s) {
+        List<Map<String, Object>> moves = new ArrayList<>();
+        for (Object o : Json.list(info.get("moves"))) moves.add(Json.map(o));
+        if (moves.isEmpty()) return null;
+
+        // what the pattern says comes now: the move after last turn's, or the same move again on the same turn
+        Set<String> expected = new HashSet<>();
+        Seen last = lastMoves.get(e.combatId());
+        if (last != null && last.round() == s.round) expected.add(last.moveId());
+        else if (last != null && last.round() < s.round) expected.addAll(nextMoveIds(info, last.moveId()));
+
+        Map<String, Object> current = currentMove(moves, e, s.powers, ascension >= 9, expected);
+        if (current != null) lastMoves.put(e.combatId(), new Seen(s.round, Json.str(current, "id", "")));
+        return current;
+    }
+
+    // The moves that can follow this one in the pattern ("next" of every state that uses it).
+    private static Set<String> nextMoveIds(Map<String, Object> info, String moveId) {
+        Map<String, String> moveOfState = new java.util.HashMap<>();
+        List<Map<String, Object>> states = new ArrayList<>();
+        for (Object o : Json.list(Json.map(info.get("attack_pattern")).get("states"))) {
+            Map<String, Object> st = Json.map(o);
+            states.add(st);
+            moveOfState.put(Json.str(st, "id", ""), Json.str(st, "move_id", ""));
+        }
+        Set<String> out = new HashSet<>();
+        for (Map<String, Object> st : states) {
+            if (!moveId.equals(Json.str(st, "move_id", ""))) continue;
+            String next = moveOfState.get(Json.str(st, "next", ""));
+            if (next != null && !next.isEmpty()) out.add(next);
+        }
+        return out;
+    }
+
+    // Which listed move matches what the enemy shows right now (null if we can't tell).
+    // 1. The intent icons must match (Attack + Buff, ...).
+    // 2. For attacks, the damage the game shows must match the move's damage with the enemy's current
+    //    Strength / Weak and your Vulnerable applied (so Plow 20 + 3 Strength = 23 isn't mixed up with Crush 19).
+    // 3. If that still leaves a tie, the move the pattern says comes next wins.
+    private static Map<String, Object> currentMove(List<Map<String, Object>> moves, CombatState.Enemy e,
+                                                   List<CombatState.Power> playerPowers, boolean asc,
+                                                   Set<String> expected) {
+        if (e.intents().isEmpty()) return null;
         Set<String> now = new HashSet<>();
         int perHit = 0, hits = 0;
-        for (CombatState.Intent i : intents) {
+        for (CombatState.Intent i : e.intents()) {
             now.add(intentKey(i.type()));
             if (i.damage() > 0) { perHit = i.damage(); hits = Math.max(1, i.hits()); }
         }
-        List<Map<String, Object>> same = new ArrayList<>();
+        Damage nowCalc = new Damage(Damage.amount(e.powers(), "STRENGTH"), Damage.amount(e.powers(), "WEAK") > 0,
+                Damage.amount(playerPowers, "VULNERABLE") > 0, asc);
+
+        Map<String, Object> best = null;
+        int bestScore = Integer.MAX_VALUE;
         for (Map<String, Object> m : moves) {
             Set<String> kinds = new HashSet<>();
             for (String part : Json.str(m, "intent", "").split("\\s*\\+\\s*")) kinds.add(intentKey(part));
-            if (kinds.equals(now)) same.add(m);
-        }
-        if (same.size() <= 1) return same.isEmpty() ? null : same.get(0);
+            if (!kinds.equals(now)) continue;
 
-        // several moves look alike: pick the one whose hit count and base damage are closest
-        Map<String, Object> best = null;
-        int bestScore = Integer.MAX_VALUE;
-        for (Map<String, Object> m : same) {
-            Map<String, Object> d = Json.map(m.get("damage"));
-            int h = d.get("hit_count") instanceof Number n ? n.intValue() : 1;
-            int base = d.get("normal") instanceof Number n ? n.intValue() : 0;
-            int asc = d.get("ascension") instanceof Number n ? n.intValue() : base;
-            int score = (h == hits ? 0 : 1000) + Math.min(Math.abs(base - perHit), Math.abs(asc - perHit));
+            int score = 0;
+            int base = nowCalc.base(m);
+            if (perHit > 0 && base >= 0) {
+                score += 10 * Math.abs(nowCalc.apply(base) - perHit);
+                if (nowCalc.hits(m) != hits) score += 1000;
+            }
+            if (expected.contains(Json.str(m, "id", ""))) score -= 5;
             if (score < bestScore) { bestScore = score; best = m; }
         }
         return best;
@@ -467,7 +619,7 @@ public class BattleView extends JPanel {
 
     private record Pattern(List<Map<String, Object>> order, String footer) { }
 
-    /** Moves in the order the enemy uses them (following attack_pattern), with a note on what repeats. */
+    // Moves in the order the enemy uses them (following attack_pattern), with a note on what repeats.
     private static Pattern pattern(Map<String, Object> info, List<Map<String, Object>> moves) {
         Map<String, Map<String, Object>> moveById = new LinkedHashMap<>();
         for (Map<String, Object> m : moves) moveById.put(Json.str(m, "id", ""), m);
@@ -508,7 +660,7 @@ public class BattleView extends JPanel {
         return new Pattern(order, footer);
     }
 
-    /** Maps the game's intent names and monsters.json's words onto one vocabulary. */
+    // Maps the game's intent names and monsters.json's words onto one vocabulary.
     private static String intentKey(String type) {
         String t = type.toLowerCase(Locale.ROOT);
         if (t.contains("attack") || t.contains("deathblow")) return "attack";
@@ -524,9 +676,83 @@ public class BattleView extends JPanel {
         return "unknown";
     }
 
+    // ================= rewards =================================================
+
+    // The reward screen: card choices as small cards, then gold / potion / relic and other rewards as chips.
+    // Rewards you already took are greyed out.
+    private static class RewardsView extends RoundPanel {
+        RewardsView(List<CombatState.Reward> rewards) {
+            super(new BorderLayout());
+            setBorder(BorderFactory.createEmptyBorder(px(8), px(10), px(8), px(10)));
+            JPanel col = column();
+            JPanel others = new JPanel(new FlowLayout(FlowLayout.LEFT, px(6), 0));
+            others.setOpaque(false);
+            others.setAlignmentX(LEFT_ALIGNMENT);
+            for (CombatState.Reward r : rewards) addReward(r, col, others);
+            if (others.getComponentCount() > 0) {
+                col.add(gap(4));
+                col.add(others);
+            }
+            add(col, BorderLayout.CENTER);
+        }
+
+        private static void addReward(CombatState.Reward r, JPanel col, JPanel others) {
+            if (!r.cards().isEmpty()) {
+                col.add(caption(("SpecialCard".equals(r.type()) ? "CARD" : "CARD REWARD - pick 1")
+                        + (r.taken() ? "  (taken)" : "")));
+                col.add(gap(2));
+                JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, px(4), 0));
+                row.setOpaque(false);
+                row.setAlignmentX(LEFT_ALIGNMENT);
+                for (CombatState.Card c : r.cards()) row.add(new CardTile(c, 1, false));
+                col.add(row);
+                col.add(gap(6));
+            } else if (!r.choices().isEmpty()) {
+                // "pick one of these" set: show each choice
+                JLabel l = caption("PICK ONE");
+                others.add(l);
+                for (CombatState.Reward c : r.choices()) addReward(c, col, others);
+            } else {
+                others.add(rewardChip(r));
+            }
+        }
+
+        private static JComponent rewardChip(CombatState.Reward r) {
+            String text;
+            String tip = null;
+            switch (r.type()) {
+                case "Gold":
+                    text = r.gold() + " Gold";
+                    break;
+                case "Potion": {
+                    Map<String, Object> info = GameData.potion(r.id());
+                    text = !r.name().isEmpty() ? r.name() : Json.str(info, "name", pretty(GameData.bareId(r.id())));
+                    tip = GameText.tooltip(text, "Potion", Json.str(info, "description", ""));
+                    break;
+                }
+                case "Relic": {
+                    var relic = coachless.data.RelicCatalog.get(GameData.bareId(r.id()));
+                    text = !r.name().isEmpty() ? r.name() : relic.nameFor("");
+                    tip = GameText.tooltip(text, "Relic", relic.description());
+                    break;
+                }
+                case "RemoveCard": text = "Remove a card"; break;
+                case "UpgradeCard": text = "Upgrade a card"; break;
+                default: text = pretty(r.type());
+            }
+            JLabel l = new JLabel(text + (r.taken() ? " (taken)" : ""));
+            l.setFont(l.getFont().deriveFont(Font.BOLD, pt(12f)));
+            if (r.taken()) l.setForeground(muted());
+            l.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(new Color(0xE8C15A), 1, true),
+                    BorderFactory.createEmptyBorder(px(2), px(6), px(2), px(6))));
+            l.setToolTipText(tip);
+            return l;
+        }
+    }
+
     // ================= small painted pieces ====================================
 
-    /** Picture in a box, or the name's initials when the picture is missing. */
+    // Picture in a box, or the name's initials when the picture is missing.
     private static class Portrait extends JComponent {
         private final BufferedImage img;
         private final String name;
@@ -547,14 +773,14 @@ public class BattleView extends JPanel {
                 g.setColor(new Color(255, 255, 255, 20));
                 g.fillRoundRect(0, 0, getWidth(), getHeight(), 16, 16);
                 g.setColor(muted());
-                g.setFont(getFont().deriveFont(Font.BOLD, 28f));
+                g.setFont(getFont().deriveFont(Font.BOLD, pt(28f)));
                 drawCentered(g, initials(name), getWidth() / 2, getHeight() / 2);
             }
             g.dispose();
         }
     }
 
-    /** HP bar with the numbers on it, and a blue shield showing block on the left when there is any. */
+    // HP bar with the numbers on it, and a blue shield showing block on the left when there is any.
     private static class HpBar extends JComponent {
         private final int hp, max, block;
 
@@ -562,7 +788,7 @@ public class BattleView extends JPanel {
             this.hp = hp;
             this.max = max;
             this.block = block;
-            Dimension d = new Dimension(width, 20);
+            Dimension d = new Dimension(width, px(16));
             setPreferredSize(d);
             setMaximumSize(d);
             setAlignmentX(LEFT_ALIGNMENT);
@@ -577,7 +803,7 @@ public class BattleView extends JPanel {
                 g.setColor(BLOCK_BLUE);
                 g.fillRoundRect(0, 0, s + 6, s, 8, 8);
                 g.setColor(Color.WHITE);
-                g.setFont(getFont().deriveFont(Font.BOLD, 11f));
+                g.setFont(getFont().deriveFont(Font.BOLD, pt(10f)));
                 drawCentered(g, String.valueOf(block), (s + 6) / 2, s / 2);
                 x = s + 10;
             }
@@ -588,7 +814,7 @@ public class BattleView extends JPanel {
             g.setColor(block > 0 ? BLOCK_BLUE.darker() : HP_RED);
             g.fillRoundRect(x, 2, (int) Math.round(bw * f), h - 4, h - 4, h - 4);
             g.setColor(Color.WHITE);
-            g.setFont(getFont().deriveFont(Font.BOLD, 11f));
+            g.setFont(getFont().deriveFont(Font.BOLD, pt(10f)));
             drawCentered(g, hp + " / " + max, x + bw / 2, h / 2);
             g.dispose();
         }
@@ -599,24 +825,18 @@ public class BattleView extends JPanel {
 
         EnergyBadge(int energy) {
             this.energy = energy;
-            Dimension d = new Dimension(150, 30);
-            setPreferredSize(d);
-            setMaximumSize(d);
-            setAlignmentX(LEFT_ALIGNMENT);
-            setToolTipText("Energy left this turn");
+            setPreferredSize(new Dimension(px(24), px(24)));
+            setToolTipText("Energy left this turn: " + energy);
         }
 
         @Override protected void paintComponent(Graphics g0) {
             Graphics2D g = smooth(g0);
-            int s = 28;
+            int s = getWidth();
             g.setPaint(new GradientPaint(0, 0, new Color(0xFFB347), 0, s, new Color(0xE2572B)));
             g.fillOval(1, 1, s - 2, s - 2);
             g.setColor(Color.WHITE);
-            g.setFont(getFont().deriveFont(Font.BOLD, 14f));
+            g.setFont(getFont().deriveFont(Font.BOLD, pt(13f)));
             drawCentered(g, String.valueOf(energy), s / 2, s / 2);
-            g.setColor(UIManager.getColor("Label.foreground"));
-            g.setFont(getFont().deriveFont(12f));
-            g.drawString("Energy", s + 8, s / 2 + 5);
             g.dispose();
         }
     }
@@ -626,9 +846,10 @@ public class BattleView extends JPanel {
             @Override public Dimension getMaximumSize() { return new Dimension(width, getPreferredSize().height); }
             @Override public Dimension getPreferredSize() {
                 // wrap at our own width, not the parent's
-                int perRow = Math.max(1, (width - 3) / 33);
+                int cell = px(24) + 3;
+                int perRow = Math.max(1, (width - 3) / cell);
                 int rows = (getComponentCount() + perRow - 1) / perRow;
-                return new Dimension(width, rows * 33 + 3);
+                return new Dimension(width, rows * cell + 3);
             }
         };
         row.setOpaque(false);
@@ -637,7 +858,7 @@ public class BattleView extends JPanel {
         return row;
     }
 
-    /** A buff/debuff icon with its amount in the corner. */
+    // A buff/debuff icon with its amount in the corner.
     private static class PowerIcon extends JComponent {
         private final BufferedImage img;
         private final String label;
@@ -653,7 +874,7 @@ public class BattleView extends JPanel {
             label = name;
             amount = p.amount();
             debuff = "Debuff".equals(Json.str(info, "type", ""));
-            setPreferredSize(new Dimension(30, 30));
+            setPreferredSize(new Dimension(px(24), px(24)));
             setToolTipText(GameText.tooltip(name + (amount != 0 ? " " + amount : ""),
                     Json.str(info, "type", ""), Json.str(info, "description", "")));
         }
@@ -665,14 +886,14 @@ public class BattleView extends JPanel {
                 g.setColor(debuff ? DEBUFF : BUFF);
                 g.fillOval(2, 2, s - 4, s - 4);
                 g.setColor(Color.BLACK);
-                g.setFont(getFont().deriveFont(Font.BOLD, 10f));
+                g.setFont(getFont().deriveFont(Font.BOLD, pt(10f)));
                 drawCentered(g, initials(label), s / 2, s / 2);
             }
             if (amount != 0) {
                 String a = String.valueOf(amount);
-                g.setFont(getFont().deriveFont(Font.BOLD, 11f));
+                g.setFont(getFont().deriveFont(Font.BOLD, pt(10f)));
                 FontMetrics fm = g.getFontMetrics();
-                int tx = s - fm.stringWidth(a) - 1, ty = s - 2;
+                int tx = s - fm.stringWidth(a) - 1, ty = s - 1;
                 g.setColor(Color.BLACK);
                 for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) g.drawString(a, tx + dx, ty + dy);
                 g.setColor(debuff ? DEBUFF : Color.WHITE);
@@ -682,7 +903,7 @@ public class BattleView extends JPanel {
         }
     }
 
-    /** An intent picture from /images/intents/ (with the damage under it), or a coloured dot when missing. */
+    // An intent picture from /images/intents/ (with the damage under it), or a coloured dot when missing.
     private static class IntentIcon extends JComponent {
         private final BufferedImage img;
         private final String key;
@@ -694,34 +915,37 @@ public class BattleView extends JPanel {
             this.size = size;
             this.text = withText && damage > 0 ? damage + (hits > 1 ? "x" + hits : "") : "";
             this.img = intentImage(type, key, damage * Math.max(1, hits));
-            setPreferredSize(new Dimension(Math.max(size, text.isEmpty() ? 0 : 44), size + (text.isEmpty() ? 0 : 16)));
+            // the damage goes to the right of the icon
+            int textW = text.isEmpty() ? 0 : px(4) + getFontMetrics(textFont()).stringWidth(text);
+            setPreferredSize(new Dimension(size + textW, size));
             String tip = pretty(type) + (damage > 0 ? ": " + damage + " damage" + (hits > 1 ? " x " + hits + " hits" : "") : "");
             setToolTipText(tip);
         }
 
+        // read from UIManager because the component has no parent (and no font) yet in the constructor
+        private static Font textFont() { return UIManager.getFont("Label.font").deriveFont(Font.BOLD, pt(14f)); }
+
         @Override protected void paintComponent(Graphics g0) {
             Graphics2D g = smooth(g0);
-            int x = (getWidth() - size) / 2;
-            if (!GameImages.draw(g, img, x, 0, size, size)) {
+            if (!GameImages.draw(g, img, 0, 0, size, size)) {
                 g.setColor(intentColor(key));
-                g.fillOval(x + 1, 1, size - 2, size - 2);
+                g.fillOval(1, 1, size - 2, size - 2);
                 g.setColor(Color.BLACK);
                 g.setFont(getFont().deriveFont(Font.BOLD, size * 0.45f));
-                drawCentered(g, key.substring(0, 1).toUpperCase(Locale.ROOT), x + size / 2, size / 2);
+                drawCentered(g, key.substring(0, 1).toUpperCase(Locale.ROOT), size / 2, size / 2);
             }
             if (!text.isEmpty()) {
                 g.setColor(ATTACK);
-                g.setFont(getFont().deriveFont(Font.BOLD, 13f));
-                drawCentered(g, text, getWidth() / 2, size + 8);
+                g.setFont(textFont());
+                FontMetrics fm = g.getFontMetrics();
+                g.drawString(text, size + px(4), size / 2 + (fm.getAscent() - fm.getDescent()) / 2);
             }
             g.dispose();
         }
     }
 
-    /**
-     * Tries the common ways intent pictures are named: attack.png, intent_attack.png, attack_intent.png,
-     * and for attacks the sized versions attack_1 ... attack_5 (bigger hits, bigger icon), like the game uses.
-     */
+    // Tries the common ways intent pictures are named: attack.png, intent_attack.png, attack_intent.png,
+    // and for attacks the sized versions attack_1 ... attack_5 (bigger hits, bigger icon), like the game uses.
     private static BufferedImage intentImage(String rawType, String key, int totalDamage) {
         String raw = rawType.toLowerCase(Locale.ROOT).replace(' ', '_');
         String snake = rawType.replaceAll("([a-z])([A-Z])", "$1_$2").toLowerCase(Locale.ROOT).replace(' ', '_');
@@ -753,9 +977,27 @@ public class BattleView extends JPanel {
         }
     }
 
-    /** A small card: art, cost, name, coloured by type. Piles show "x2" for duplicates. */
+    // One pile entry as a tiny pill: cost, name and "x2", coloured by type. Hover for the card text.
+    private static class CardChip extends JLabel {
+        CardChip(CombatState.Card c, int count) {
+            Map<String, Object> info = GameData.card(c.id(), c.name());
+            String type = !c.type().isEmpty() ? c.type() : Json.str(info, "type", "");
+            String cost = Boolean.TRUE.equals(info.get("is_x_cost")) ? "X" : c.cost();
+            setText(c.name() + (count > 1 ? " x" + count : ""));
+            setFont(getFont().deriveFont(pt(11f)));
+            if (c.upgraded()) setForeground(new Color(0x7EE08A));
+            Color edge = typeColor(type);
+            setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(edge, 1, true),
+                    BorderFactory.createEmptyBorder(px(1), px(5), px(1), px(5))));
+            String desc = !c.description().isEmpty() ? c.description()
+                    : Json.str(info, c.upgraded() ? "upgrade_description" : "description", "");
+            setToolTipText(GameText.tooltip(c.name(), type + (cost.isEmpty() ? "" : "  -  costs " + cost), desc));
+        }
+    }
+
+    // A small card: art, cost, name, coloured by type. Piles show "x2" for duplicates.
     private static class CardTile extends JComponent {
-        private static final int W = 104, H = 146;
+        private final int W = px(74), H = px(96);
         private final CombatState.Card card;
         private final int count;
         private final boolean dimIfUnplayable;
@@ -785,11 +1027,11 @@ public class BattleView extends JPanel {
             Graphics2D g = smooth(g0);
             Color edge = typeColor(type);
             g.setColor(new Color(0x1E2230));
-            g.fillRoundRect(1, 1, W - 2, H - 2, 14, 14);
+            g.fillRoundRect(1, 1, W - 2, H - 2, 10, 10);
             g.setColor(new Color(edge.getRed(), edge.getGreen(), edge.getBlue(), 40));
-            g.fillRoundRect(1, 1, W - 2, H - 2, 14, 14);
+            g.fillRoundRect(1, 1, W - 2, H - 2, 10, 10);
 
-            int ax = 8, ay = 10, aw = W - 16, ah = 78;
+            int ax = px(5), ay = px(6), aw = W - px(10), ah = px(46);
             Shape clip = g.getClip();
             g.clip(new java.awt.geom.RoundRectangle2D.Float(ax, ay, aw, ah, 8, 8));
             if (art != null) {
@@ -805,35 +1047,35 @@ public class BattleView extends JPanel {
 
             g.setStroke(new BasicStroke(2f));
             g.setColor(edge);
-            g.drawRoundRect(1, 1, W - 3, H - 3, 14, 14);
+            g.drawRoundRect(1, 1, W - 3, H - 3, 10, 10);
 
             // name (green when upgraded) and type
-            g.setFont(getFont().deriveFont(Font.BOLD, 12f));
+            g.setFont(getFont().deriveFont(Font.BOLD, pt(11f)));
             g.setColor(card.upgraded() ? new Color(0x7EE08A) : Color.WHITE);
-            drawCentered(g, fitText(g, card.name(), W - 10), W / 2, ay + ah + 18);
-            g.setFont(getFont().deriveFont(10f));
+            drawCentered(g, fitText(g, card.name(), W - px(8)), W / 2, ay + ah + px(14));
+            g.setFont(getFont().deriveFont(pt(9f)));
             g.setColor(new Color(0xB8C0CC));
-            drawCentered(g, type, W / 2, ay + ah + 36);
+            drawCentered(g, type, W / 2, ay + ah + px(29));
 
             if (!cost.isEmpty()) {
-                int s = 24;
+                int s = px(20);
                 g.setPaint(new GradientPaint(0, 0, new Color(0xFFB347), 0, s, new Color(0xE2572B)));
                 g.fillOval(0, 0, s, s);
                 g.setColor(new Color(0x1E2230));
                 g.setStroke(new BasicStroke(1.5f));
                 g.drawOval(0, 0, s, s);
                 g.setColor(Color.WHITE);
-                g.setFont(getFont().deriveFont(Font.BOLD, 13f));
+                g.setFont(getFont().deriveFont(Font.BOLD, pt(12f)));
                 drawCentered(g, cost, s / 2, s / 2);
             }
             if (count > 1) {
                 String t = "x" + count;
-                g.setFont(getFont().deriveFont(Font.BOLD, 12f));
-                int tw = g.getFontMetrics().stringWidth(t) + 10;
+                g.setFont(getFont().deriveFont(Font.BOLD, pt(12f)));
+                int tw = g.getFontMetrics().stringWidth(t) + px(10);
                 g.setColor(new Color(0, 0, 0, 190));
-                g.fillRoundRect(W - tw - 4, 4, tw, 18, 9, 9);
+                g.fillRoundRect(W - tw - px(4), px(4), tw, px(18), px(9), px(9));
                 g.setColor(Color.WHITE);
-                drawCentered(g, t, W - 4 - tw / 2, 13);
+                drawCentered(g, t, W - px(4) - tw / 2, px(13));
             }
             if (dimIfUnplayable && !card.playable()) {
                 g.setColor(new Color(0, 0, 0, 120));
@@ -888,7 +1130,7 @@ public class BattleView extends JPanel {
         }
     }
 
-    /** Asks for the Slay the Spire 2 folder. Returns false if the player cancelled or picked a wrong folder. */
+    // Asks for the Slay the Spire 2 folder. Returns false if the player cancelled or picked a wrong folder.
     private boolean pickGameFolder() {
         JFileChooser fc = new JFileChooser();
         fc.setDialogTitle("Select the Slay the Spire 2 install folder");
@@ -910,7 +1152,7 @@ public class BattleView extends JPanel {
         install();
     }
 
-    /** Moves the mod to a different game folder, offering to remove the copy from the old one. */
+    // Moves the mod to a different game folder, offering to remove the copy from the old one.
     private void onChangeFolder() {
         // the copy to clean up: the one in the current folder, or one left in a wrong folder from before
         boolean wasInstalled = installer.isInstalledHere() || installer.strayModFolder() != null;
@@ -953,7 +1195,7 @@ public class BattleView extends JPanel {
 
     // ================= helpers =================================================
 
-    /** A panel with a softly rounded, slightly lighter background. */
+    // A panel with a softly rounded, slightly lighter background.
     private static class RoundPanel extends JPanel {
         RoundPanel(LayoutManager lm) {
             super(lm);
@@ -981,14 +1223,14 @@ public class BattleView extends JPanel {
     }
 
     private static Component gap(int h) {
-        Component c = Box.createVerticalStrut(h);
+        Component c = Box.createVerticalStrut(px(h));
         ((JComponent) c).setAlignmentX(LEFT_ALIGNMENT);
         return c;
     }
 
     private static JLabel caption(String text) {
         JLabel l = new JLabel(text);
-        l.setFont(l.getFont().deriveFont(Font.BOLD, 11f));
+        l.setFont(l.getFont().deriveFont(Font.BOLD, pt(11f)));
         l.setForeground(muted());
         l.setAlignmentX(LEFT_ALIGNMENT);
         return l;
@@ -1026,7 +1268,7 @@ public class BattleView extends JPanel {
         return sb.length() == 0 ? "?" : sb.toString();
     }
 
-    /** IRONCLAD -> Ironclad, EYE_LASERS -> Eye Lasers, DebuffStrong -> Debuff Strong */
+    // IRONCLAD -> Ironclad, EYE_LASERS -> Eye Lasers, DebuffStrong -> Debuff Strong
     static String pretty(String id) {
         String s = id.replaceAll("([a-z])([A-Z])", "$1 $2").replace('_', ' ').toLowerCase(Locale.ROOT).trim();
         StringBuilder sb = new StringBuilder();

@@ -22,8 +22,8 @@ import javax.swing.*;
 // The relics you hold, as small icons. Hover one for a tooltip of what it does; click one to pin its
 public class RelicsPanel extends JPanel {
     private static final Color ACCENT = new Color(0x7C9CFF);
-    private static final int TILE = 52;      // size of one icon tile
-    private static final int ICON = 40;      // the picture inside it
+    private static final int TILE = 38;      // size of one icon tile
+    private static final int ICON = 30;      // the picture inside it
 
     private static final Map<String, Color> RARITY = Map.of(
             "Starter", new Color(0x9AA4B2),
@@ -42,7 +42,7 @@ public class RelicsPanel extends JPanel {
 
     private final JLabel title = new JLabel("RELICS");
     private final JCheckBox combatOnly = new JCheckBox("Combat relics only", true);
-    private final JPanel grid = new JPanel(new WrapLayout(FlowLayout.LEFT, 8, 8));
+    private final JPanel grid = new JPanel(new WrapLayout(FlowLayout.LEFT, 4, 4));
     private final JLabel detail = new JLabel(" ");
     private final Map<String, BufferedImage> pictures = new HashMap<>();
     private final List<Tile> tiles = new ArrayList<>();
@@ -52,7 +52,7 @@ public class RelicsPanel extends JPanel {
     private int lastWidth;
 
     public RelicsPanel() {
-        super(new BorderLayout(0, 6));
+        super(new BorderLayout(0, 2));
         setOpaque(false);
 
         title.setFont(title.getFont().deriveFont(Font.BOLD, 13f));
@@ -89,6 +89,9 @@ public class RelicsPanel extends JPanel {
         });
         setRelics(null, null);
     }
+
+    // Redraws the icons at the current window scale (BattleView.px).
+    public void rescale() { rebuild(); }
 
     // Shows these relics (ids without the "RELIC." prefix, as in CurrentRun) for this character.
     public void setRelics(List<String> relicIds, String characterId) {
@@ -128,7 +131,7 @@ public class RelicsPanel extends JPanel {
         } else if (visible.isEmpty()) {
             detail.setText(htmlLine("None of your relics affect combat. Untick the box to see all of them."));
         } else {
-            detail.setText(htmlLine("Hover a relic to see what it does. Click one to pin its details here."));
+            detail.setText(htmlLine(""));
         }
         revalidate();
         repaint();
@@ -206,8 +209,8 @@ public class RelicsPanel extends JPanel {
         Tile(RelicInfo info, String character) {
             this.info = info;
             this.character = character;
-            this.img = picture(info.imageFor(character), ICON);
-            setPreferredSize(new Dimension(TILE, TILE));
+            this.img = picture(info.imageFor(character), BattleView.px(ICON));
+            setPreferredSize(new Dimension(BattleView.px(TILE), BattleView.px(TILE)));
             setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
             setToolTipText(card(info, character, 300));
             addMouseListener(new MouseAdapter() {
@@ -253,7 +256,7 @@ public class RelicsPanel extends JPanel {
         selectedTile = selectedTile == t ? null : t;
         for (Tile x : tiles) x.repaint();
         detail.setText(selectedTile == null
-            ? htmlLine("Hover a relic to see what it does. Click one to pin its details here.")
+            ? ""
             : card(t.info, t.character, 420));
     }
 }
