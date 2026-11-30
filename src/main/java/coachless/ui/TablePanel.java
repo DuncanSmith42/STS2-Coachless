@@ -25,7 +25,14 @@ public class TablePanel extends JPanel {
     private final JLabel status = new JLabel();
     private final TableRowSorter<DefaultTableModel> sorter;
     private final JTextField search = new JTextField(18);
-    
+    private final JTable table;
+    private final JPanel controls;
+
+    // Only set if a subclass calls addJunkButton; otherwise junkButton stays null
+    private JToggleButton junkButton;
+    private int categoryColumn;
+    private List<String> junkCategories;
+
     protected TablePanel(SaveFileManager saves, String title, String subtitle, boolean characterFilter,
         int sortColumn, String[] columns, Class<?>[] types, BiFunction<List<ProgressSave>, String, List<Object[]>> rows) {
         
@@ -39,7 +46,7 @@ public class TablePanel extends JPanel {
             @Override public boolean isCellEditable(int r, int c) { return false; }
         };
 
-        JTable table = new JTable(model);
+        table = new JTable(model);
         sorter = new TableRowSorter<>(model);
         table.setRowSorter(sorter);
         // every number column keeps its "-" (missing) rows at the bottom, whichever way it's sorted
@@ -71,7 +78,7 @@ public class TablePanel extends JPanel {
         header.add(sub);
  
         // controls
-        JPanel controls = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
+        controls = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
         controls.setOpaque(false);
         search.putClientProperty("JTextField.placeholderText", "Search...");
         controls.add(search);
@@ -89,9 +96,9 @@ public class TablePanel extends JPanel {
         controls.add(status);
  
         search.getDocument().addDocumentListener(new DocumentListener() {
-            @Override public void insertUpdate(DocumentEvent e) { applySearch(); }
-            @Override public void removeUpdate(DocumentEvent e) { applySearch(); }
-            @Override public void changedUpdate(DocumentEvent e) { applySearch(); }
+            @Override public void insertUpdate(DocumentEvent e) { applyFilters(); }
+            @Override public void removeUpdate(DocumentEvent e) { applyFilters(); }
+            @Override public void changedUpdate(DocumentEvent e) { applyFilters(); }
         });
  
         JPanel top = new JPanel(new BorderLayout(0, 12));
@@ -114,14 +121,86 @@ public class TablePanel extends JPanel {
         List<ProgressSave> valid = saves.validSaves();
         model.setRowCount(0);
         for (Object[] r : rows.apply(valid, character)) model.addRow(r);
-        status.setText(valid.isEmpty()
-                ? "No data yet. Add your progress.save file above."
-                : model.getRowCount() + " rows");
+        updateStatus();
     }
- 
-    private void applySearch() {
+
+    // Adds the "Remove junk" on/off button. A subclass calls this after super(...).
+    //   categoryColumn: the column holding each row's category (this also hides it from the screen)
+    //   junkCategories: the categories to hide while the button is on
+    //   available:      false if the categories couldn't be loaded, which disables the button
+    protected void addJunkButton(int categoryColumn, List<String> junkCategories, boolean available) {
+        this.categoryColumn = categoryColumn;
+        this.junkCategories = junkCategories;
+
+        // Takes the column off the screen only. The model keeps it, so the filter can still read it.
+        table.removeColumn(table.getColumnModel().getColumn(categoryColumn));
+
+        junkButton = new JToggleButton("Remove junk: Off");
+        if (available) {
+            junkButton.setToolTipText("Hides these card types: " + String.join(", ", junkCategories));
+        } else {
+            junkButton.setEnabled(false);
+            junkButton.setToolTipText("Unavailable: cards.json couldn't be loaded");
+        }
+        junkButton.addActionListener(e -> {
+            junkButton.setText(junkButton.isSelected() ? "Remove junk: On" : "Remove junk: Off");
+            applyFilters();
+        });
+
+        // the row count is the last control, so this puts the button just before it
+        controls.add(junkButton, controls.getComponentCount() - 1);
+    }
+
+    // Decides which rows are visible. A row has to pass every filter in the list.
+    private void applyFilters() {
+        List<RowFilter<Object, Object>> filters = new ArrayList<>();
+
         String text = search.getText().trim();
-        sorter.setRowFilter(text.isEmpty() ? null : RowFilter.regexFilter("(?i)" + Pattern.quote(text), 0));
+        if (!text.isEmpty()) {
+            filters.add(RowFilter.regexFilter("(?i)" + Pattern.quote(text), 0));
+        }
+        if (junkButton != null && junkButton.isSelected()) {
+            filters.add(new HideJunkFilter(categoryColumn, junkCategories));
+        }
+
+        if (filters.isEmpty()) {
+            sorter.setRowFilter(null);   // no filters: show everything
+        } else {
+            sorter.setRowFilter(RowFilter.andFilter(filters));
+        }
+        updateStatus();
+    }
+
+    // "637 rows", or "601 of 637 rows" when some are hidden
+    private void updateStatus() {
+        int total = model.getRowCount();     // every row, including hidden ones
+        int visible = table.getRowCount();   // only the rows on screen
+
+        if (saves.validSaves().isEmpty()) {
+            status.setText("No data yet. Add your progress.save file above.");
+        } else if (visible == total) {
+            status.setText(total + " rows");
+        } else {
+            status.setText(visible + " of " + total + " rows");
+        }
+    }
+
+    // Hides every row whose category is in the junk list
+    private static class HideJunkFilter extends RowFilter<Object, Object> {
+        private final int categoryColumn;
+        private final List<String> junkCategories;
+
+        HideJunkFilter(int categoryColumn, List<String> junkCategories) {
+            this.categoryColumn = categoryColumn;
+            this.junkCategories = junkCategories;
+        }
+
+        // The sorter calls this once per row: true = show the row, false = hide it
+        @Override
+        public boolean include(Entry<? extends Object, ? extends Object> row) {
+            String category = row.getStringValue(categoryColumn);
+            return !junkCategories.contains(category);
+        }
     }
 
     // puts "-" at the bottom.
