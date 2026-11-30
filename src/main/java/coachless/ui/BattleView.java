@@ -47,8 +47,9 @@ public class BattleView extends JPanel {
     private final JLabel emptyLabel = new JLabel(" ");
     private final JPanel enemiesBox = new JPanel(new WrapLayout(FlowLayout.LEFT, 8, 6));
     private final JPanel playerBox = new RoundPanel(new BorderLayout(12, 0));
-    private int ascension;  // from the run's save file; enemies hit harder from Ascension 9
-    private record Seen(int round, String moveId) { } // keeping track of the enemy moves
+    private int ascension;      // from the run's save file; enemies hit harder from Ascension 9
+    // the move each enemy was doing the last time we looked, so its next move can be predicted from the pattern
+    private record Seen(int round, String moveId) { }
     private final Map<Integer, Seen> lastMoves = new java.util.HashMap<>();
     private static double scale = 1.0;   // 1 = normal size; LivePanel sets it from the window size
 
@@ -65,8 +66,6 @@ public class BattleView extends JPanel {
         emptyLabel.setForeground(muted());
         installBtn.addActionListener(e -> onInstall());
         folderBtn.addActionListener(e -> onChangeFolder());
-        folderBtn.setFont(folderBtn.getFont().deriveFont(12f));
-        folderBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
 
         JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
         left.setOpaque(false);
@@ -142,25 +141,28 @@ public class BattleView extends JPanel {
 
         boolean fight = s != null;
         CombatState rewards = fight ? null : watcher.rewardScreen();
+        if (rewards != null && !RewardsView.hasCards(rewards.rewards)) rewards = null;   // only card rewards are shown
         emptyLabel.setVisible(!fight && rewards == null);
         enemiesBox.setVisible(fight || rewards != null);
         playerBox.setVisible(fight);
         if (rewards != null) {
             lastMoves.clear();
             turnLabel.setText("Rewards");
-            enemiesBox.add(new RewardsView(rewards.rewards));
+            enemiesBox.add(new RewardsView(rewards.rewards, rewards.character));
         } else if (!fight) {
             lastMoves.clear();
             turnLabel.setText(" ");
             emptyLabel.setText(emptyMessage());
         } else {
             turnLabel.setText("Turn " + s.round + "  -  " + (s.enemyTurn ? "enemy turn" : "your turn"));
-            for (CombatState.Enemy e : s.enemies) {
+            coachless.data.TurnPlanner.Result plan = coachless.data.TurnPlanner.plan(s);
+            for (int i = 0; i < s.enemies.size(); i++) {
+                CombatState.Enemy e = s.enemies.get(i);
                 Map<String, Object> info = GameData.monster(e.id(), e.name());
                 Map<String, Object> current = trackMove(e, info, s);
-                enemiesBox.add(new EnemyView(e, info, current, s.powers, ascension >= 9));
+                enemiesBox.add(new EnemyView(e, info, current, s.powers, ascension >= 9, plan.maxDamageOn().get(i)));
             }
-            buildPlayer(s);
+            buildPlayer(s, plan);
         }
         revalidate();
         repaint();
@@ -173,7 +175,7 @@ public class BattleView extends JPanel {
             case INSTALLED:
                 return watcher.modIsReporting()
                         ? "No fight right now. The battle shows up here when one starts."
-                        : "Waiting for the game. Start Slay the Spire 2 and enter a fight.";
+                        : "Waiting for the game. Start the modded version of Slay the Spire 2 and enter a fight.";
             case NO_BUNDLED_FILES:
                 return watcher.modIsReporting()
                         ? "No fight right now. The battle shows up here when one starts."
@@ -185,7 +187,7 @@ public class BattleView extends JPanel {
 
     // ================= player ==================================================
 
-    private void buildPlayer(CombatState s) {
+    private void buildPlayer(CombatState s, coachless.data.TurnPlanner.Result plan) {
         // left: small picture + name + energy, HP bar, powers
         String charId = GameData.bareId(s.character);
         BufferedImage portrait = GameImages.get("characters", charId.toLowerCase(Locale.ROOT));
@@ -198,8 +200,10 @@ public class BattleView extends JPanel {
             col.add(powerRow(s.powers, px(150)));
         }
 
-        // right: the hand as small cards, then every pile as one line of names (no clicking needed)
+        // right: this turn's numbers, the hand as small cards, then every pile as one line of names
         JPanel right = column();
+        right.add(turnSummary(s, plan));
+        right.add(gap(4));
         JPanel hand = new JPanel(new WrapLayout(FlowLayout.LEFT, 4, 0));
         hand.setOpaque(false);
         hand.setAlignmentX(LEFT_ALIGNMENT);
@@ -215,6 +219,71 @@ public class BattleView extends JPanel {
 
         playerBox.add(col, BorderLayout.WEST);
         playerBox.add(right, BorderLayout.CENTER);
+    }
+
+    // One row: Incoming, Block needed, Max block, Max damage, Safe turn. Hover any of them for the play order.
+    private static JComponent turnSummary(CombatState s, coachless.data.TurnPlanner.Result r) {
+        JPanel row = new JPanel(new WrapLayout(FlowLayout.LEFT, px(6), px(2)));
+        row.setOpaque(false);
+        row.setAlignmentX(LEFT_ALIGNMENT);
+
+        row.add(statChip("Incoming", String.valueOf(r.incoming()), r.incoming() > 0 ? ATTACK : null,
+                "<b>Incoming damage: " + r.incoming() + "</b><br>All enemy attacks this turn"
+                        + (s.block > 0 ? "<br>You already have " + s.block + " block" : "")));
+        row.add(statChip("Block needed", String.valueOf(r.blockNeeded()), null,
+                "<b>Block needed: " + r.blockNeeded() + "</b><br>Incoming " + r.incoming() + " minus the "
+                        + s.block + " block you have"));
+        row.add(statChip("Max block", String.valueOf(r.maxBlock().block()), BLOCK_BLUE,
+                planTip("Max block: " + r.maxBlock().block(), r.maxBlock())));
+
+        coachless.data.TurnPlanner.Plan safe = r.safe();
+        String safeText = r.safePossible()
+                ? safe.block() + " block + " + safe.damage() + " dmg"
+                : safe.block() + " block + " + safe.damage() + " dmg, take " + (r.blockNeeded() - safe.block());
+        row.add(statChip(r.safePossible() ? "Safe turn" : "Best block", safeText, r.safePossible() ? BUFF : DEBUFF,
+                planTip(r.safePossible() ? "Safe turn: take no damage, then deal the most damage"
+                        : "Most block you can get: you still take " + (r.blockNeeded() - safe.block()), safe)));
+        return row;
+    }
+
+    // "Max damage: 31 on Axebot" then 1. Inflame, 2. Bash -> Axebot: 10 ... for the tooltip
+    private static String planTip(String title, coachless.data.TurnPlanner.Plan p) {
+        StringBuilder sb = new StringBuilder("<html><b>").append(GameText.esc(title)).append("</b>");
+        if (p.steps().isEmpty()) sb.append("<br><span style='color:#9AA4B2'>No cards to play</span>");
+        int i = 1;
+        for (coachless.data.TurnPlanner.Step st : p.steps()) {
+            sb.append("<br>").append(i++).append(". ").append(GameText.esc(st.card()));
+            List<String> parts = new ArrayList<>();
+            if (st.damage() > 0) parts.add(st.damage() + " dmg" + (st.target() != null ? " to " + GameText.esc(st.target()) : ""));
+            if (st.block() > 0) parts.add(st.block() + " block");
+            if (!parts.isEmpty()) sb.append("  <span style='color:#9AA4B2'>").append(String.join(", ", parts)).append("</span>");
+        }
+        sb.append("<br><span style='color:#9AA4B2'>Card draw and special card effects aren't counted</span>");
+        return sb.append("</html>").toString();
+    }
+
+    // Under each enemy: the most damage you can deal to it this turn, "lethal" if that beats its HP + block.
+    // Hover for the cards to play, in order.
+    private static JComponent maxDamageChip(CombatState.Enemy e, coachless.data.TurnPlanner.Plan p) {
+        boolean lethal = p.damage() > 0 && p.damage() >= e.hp() + e.block();
+        JComponent chip = statChip("Max dmg", p.damage() + (lethal ? "  LETHAL" : ""), lethal ? BUFF : POWER,
+                planTip("Max damage to " + e.name() + ": " + p.damage()
+                        + (lethal ? " (kills it)" : " (it has " + (e.hp() + e.block()) + " HP + block)"), p));
+        chip.setAlignmentX(LEFT_ALIGNMENT);
+        chip.setMaximumSize(chip.getPreferredSize());
+        return chip;
+    }
+
+    // A small "Label value" pill; hover shows the tooltip.
+    private static JComponent statChip(String label, String value, Color accent, String tooltip) {
+        JLabel l = new JLabel("<html><span style='color:#9AA4B2'>" + GameText.esc(label) + "</span>&nbsp; <b>"
+                + GameText.esc(value) + "</b></html>");
+        l.setFont(l.getFont().deriveFont(pt(12f)));
+        Color edge = accent == null ? new Color(0x5A6170) : accent;
+        l.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(edge, 1, true),
+                BorderFactory.createEmptyBorder(px(2), px(6), px(2), px(6))));
+        l.setToolTipText(tooltip.startsWith("<html>") ? tooltip : "<html>" + tooltip + "</html>");
+        return l;
     }
 
     // "Draw 12" followed by one small chip per different card ("Strike x4"), wrapping onto more lines.
@@ -271,16 +340,18 @@ public class BattleView extends JPanel {
 
     // One enemy: picture/HP/powers on the left, intent and move pattern on the right.
     private static class EnemyView extends RoundPanel {
-        EnemyView(CombatState.Enemy e, Map<String, Object> info, Map<String, Object> current,List<CombatState.Power> playerPowers, boolean ascDamage) {
+        EnemyView(CombatState.Enemy e, Map<String, Object> info, Map<String, Object> current,
+                  List<CombatState.Power> playerPowers, boolean ascDamage, coachless.data.TurnPlanner.Plan maxDamage) {
             super(new BorderLayout(10, 0));
             setBorder(BorderFactory.createEmptyBorder(px(8), px(10), px(8), px(10)));
-
             JPanel col = column();
             BufferedImage img = GameImages.get("monsters", GameData.imageName(info, e.id()),
                     GameData.bareId(e.id()).toLowerCase(Locale.ROOT));
             col.add(nameRow(new Portrait(img, e.name(), px(40), px(40)), e.name(), null));
             col.add(gap(4));
             col.add(new HpBar(e.hp(), e.maxHp(), e.block(), px(140)));
+            col.add(gap(4));
+            col.add(maxDamageChip(e, maxDamage));
             if (!e.powers().isEmpty()) {
                 col.add(gap(4));
                 col.add(powerRow(e.powers(), px(140)));
@@ -295,8 +366,8 @@ public class BattleView extends JPanel {
         }
     }
 
-    private static JPanel intentColumn(CombatState.Enemy e, Map<String, Object> info, Map<String, Object> current, 
-            List<CombatState.Power> playerPowers, boolean ascDamage) {
+    private static JPanel intentColumn(CombatState.Enemy e, Map<String, Object> info, Map<String, Object> current,
+                                       List<CombatState.Power> playerPowers, boolean ascDamage) {
         JPanel col = column();
         JPanel now = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
         now.setOpaque(false);
@@ -319,7 +390,6 @@ public class BattleView extends JPanel {
         for (Map<String, Object> m : pattern.order) {
             col.add(moveRow(m, m == current, forecast.damage(m), forecast.turnsAhead(m)));
         }
-
         // the footer describes the loop the enemy is in now (from the current move), else the pattern from the start
         String footer = current == null ? "" : loopText(Forecast.sequence(info, moves, current, 12));
         if (footer.isEmpty()) footer = pattern.footer;
@@ -408,7 +478,7 @@ public class BattleView extends JPanel {
         return GameText.tooltip(Json.str(move, "name", "?"), Json.str(move, "intent", ""), sb.toString());
     }
 
-    // What a move's damage would be right now, the way the game works it out:
+    // A move's damage, the way the game works it out:
     // (base + the enemy's Strength), x0.75 if the enemy is Weak, x1.5 if you are Vulnerable, rounded down.
     // The base is the "ascension" number from monsters.json on Ascension 9+, else the "normal" one.
     private record Damage(int strength, boolean weak, boolean vulnerable, boolean ascension) {
@@ -682,72 +752,76 @@ public class BattleView extends JPanel {
     // The reward screen: card choices as small cards, then gold / potion / relic and other rewards as chips.
     // Rewards you already took are greyed out.
     private static class RewardsView extends RoundPanel {
-        RewardsView(List<CombatState.Reward> rewards) {
+        private final String character;
+
+        RewardsView(List<CombatState.Reward> rewards, String character) {
             super(new BorderLayout());
+            this.character = character;
             setBorder(BorderFactory.createEmptyBorder(px(8), px(10), px(8), px(10)));
             JPanel col = column();
-            JPanel others = new JPanel(new FlowLayout(FlowLayout.LEFT, px(6), 0));
-            others.setOpaque(false);
-            others.setAlignmentX(LEFT_ALIGNMENT);
-            for (CombatState.Reward r : rewards) addReward(r, col, others);
-            if (others.getComponentCount() > 0) {
-                col.add(gap(4));
-                col.add(others);
-            }
+            for (CombatState.Reward r : rewards) addCards(r, col);
             add(col, BorderLayout.CENTER);
         }
 
-        private static void addReward(CombatState.Reward r, JPanel col, JPanel others) {
-            if (!r.cards().isEmpty()) {
-                col.add(caption(("SpecialCard".equals(r.type()) ? "CARD" : "CARD REWARD - pick 1")
-                        + (r.taken() ? "  (taken)" : "")));
-                col.add(gap(2));
-                JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, px(4), 0));
-                row.setOpaque(false);
-                row.setAlignmentX(LEFT_ALIGNMENT);
-                for (CombatState.Card c : r.cards()) row.add(new CardTile(c, 1, false));
-                col.add(row);
-                col.add(gap(6));
-            } else if (!r.choices().isEmpty()) {
-                // "pick one of these" set: show each choice
-                JLabel l = caption("PICK ONE");
-                others.add(l);
-                for (CombatState.Reward c : r.choices()) addReward(c, col, others);
-            } else {
-                others.add(rewardChip(r));
+        // True if there's at least one card choice among these rewards (also inside "pick one" sets).
+        static boolean hasCards(List<CombatState.Reward> rewards) {
+            for (CombatState.Reward r : rewards) {
+                if (!r.cards().isEmpty() || hasCards(r.choices())) return true;
             }
+            return false;
         }
 
-        private static JComponent rewardChip(CombatState.Reward r) {
-            String text;
-            String tip = null;
-            switch (r.type()) {
-                case "Gold":
-                    text = r.gold() + " Gold";
-                    break;
-                case "Potion": {
-                    Map<String, Object> info = GameData.potion(r.id());
-                    text = !r.name().isEmpty() ? r.name() : Json.str(info, "name", pretty(GameData.bareId(r.id())));
-                    tip = GameText.tooltip(text, "Potion", Json.str(info, "description", ""));
-                    break;
-                }
-                case "Relic": {
-                    var relic = coachless.data.RelicCatalog.get(GameData.bareId(r.id()));
-                    text = !r.name().isEmpty() ? r.name() : relic.nameFor("");
-                    tip = GameText.tooltip(text, "Relic", relic.description());
-                    break;
-                }
-                case "RemoveCard": text = "Remove a card"; break;
-                case "UpgradeCard": text = "Upgrade a card"; break;
-                default: text = pretty(r.type());
+        // Only card rewards are shown; gold, potions and relics are left out to keep it compact.
+        private void addCards(CombatState.Reward r, JPanel col) {
+            for (CombatState.Reward c : r.choices()) addCards(c, col);
+            if (r.cards().isEmpty()) return;
+            col.add(caption(("SpecialCard".equals(r.type()) ? "CARD" : "CARD REWARD - pick 1")
+                    + (r.taken() ? "  (taken)" : "")));
+            col.add(gap(2));
+            JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, px(6), 0));
+            row.setOpaque(false);
+            row.setAlignmentX(LEFT_ALIGNMENT);
+            for (CombatState.Card c : r.cards()) row.add(cardWithStats(c));
+            col.add(row);
+            col.add(gap(4));
+        }
+
+        // The card, with your win rate in runs that had it underneath (from progress.save).
+        // Green = better than your usual win rate with this character, red = worse.
+        private JComponent cardWithStats(CombatState.Card c) {
+            JPanel col = column();
+            CardTile tile = new CardTile(c, 1, false);
+            tile.setAlignmentX(CENTER_ALIGNMENT);
+            col.add(tile);
+            col.add(gap(2));
+
+            coachless.data.CardStats.Stat st = coachless.data.CardStats.card(c.id());
+            double base = coachless.data.CardStats.characterWinRate(character);
+            JLabel l = new JLabel();
+            l.setAlignmentX(CENTER_ALIGNMENT);
+            l.setFont(l.getFont().deriveFont(pt(11f)));
+            if (st == null || st.runs() == 0) {
+                l.setText("<html><center><span style='color:#9AA4B2'>No runs yet</span></center></html>");
+            } else {
+                double wr = st.winRate();
+                String color = Double.isNaN(base) || st.runs() < 3 ? "#DDE1E8"
+                        : wr >= base + 0.05 ? "#7EE08A" : wr <= base - 0.05 ? "#FF8A7A" : "#DDE1E8";
+                String pick = st.offers() == 0 ? "" : "<br><span style='color:#9AA4B2'>picked "
+                        + st.picked() + "/" + st.offers() + "</span>";
+                l.setText("<html><center><b style='color:" + color + "'>" + percent(wr) + " win</b>"
+                        + "<span style='color:#9AA4B2'> (" + st.runs() + " run" + (st.runs() == 1 ? "" : "s") + ")</span>"
+                        + pick + "</center></html>");
             }
-            JLabel l = new JLabel(text + (r.taken() ? " (taken)" : ""));
-            l.setFont(l.getFont().deriveFont(Font.BOLD, pt(12f)));
-            if (r.taken()) l.setForeground(muted());
-            l.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(new Color(0xE8C15A), 1, true),
-                    BorderFactory.createEmptyBorder(px(2), px(6), px(2), px(6))));
-            l.setToolTipText(tip);
-            return l;
+            l.setToolTipText("<html>Runs that had " + GameText.esc(c.name()) + ": " + (st == null ? 0 : st.won()) + " won, "
+                    + (st == null ? 0 : st.lost()) + " lost"
+                    + (Double.isNaN(base) ? "" : "<br>Your overall win rate with " + pretty(GameData.bareId(character))
+                    + ": " + percent(base)) + "<br>From your progress.save</html>");
+            col.add(l);
+            return col;
+        }
+
+        private static String percent(double v) {
+            return Double.isNaN(v) ? "-" : Math.round(v * 100) + "%";
         }
     }
 
@@ -1185,11 +1259,17 @@ public class BattleView extends JPanel {
         try {
             installer.install();
             JOptionPane.showMessageDialog(this, "<html>Installed in " + GameText.esc(installer.modFolder().toString())
-                    + "<br>Restart Slay the Spire 2 and launch the modded version of the game.</html>",
+                            + "<br>Restart Slay the Spire 2 and launch the modded version of the game.</html>",
                     "Combat tracker", JOptionPane.INFORMATION_MESSAGE);
         } catch (IOException ex) {
-            JOptionPane.showMessageDialog(this, "Could not install: " + ex.getMessage(), "Combat tracker",
-                    JOptionPane.ERROR_MESSAGE);
+            String why = ex.getMessage() == null ? ex.toString() : ex.getMessage();
+            boolean locked = ex instanceof java.nio.file.FileSystemException
+                    && !(ex instanceof java.nio.file.NoSuchFileException);
+            JOptionPane.showMessageDialog(this,
+                    "<html>Could not install the combat tracker.<br>"
+                            + (locked ? "<b>Close Slay the Spire 2 first</b> (the game keeps the mod file open while it runs), then try again.<br><br>" : "")
+                            + "<span style='color:#9AA4B2'>" + GameText.esc(why) + "</span></html>",
+                    "Combat tracker", JOptionPane.ERROR_MESSAGE);
         }
         refresh();
     }
