@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>CoachlessLive</AssemblyName>
+    <RootNamespace>CoachlessLive</RootNamespace>
+    <!-- Only our own dll goes in the mods folder; the game already provides sts2/Godot. -->
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="sts2">
+      <HintPath>$(STS2GameDataDir)/sts2.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="GodotSharp">
+      <HintPath>$(STS2GameDataDir)/GodotSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="CheckGameDir" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(STS2GameDataDir)/sts2.dll')"
+           Text="Pass -p:STS2GameDataDir=&quot;folder that contains sts2.dll&quot; (inside your Slay the Spire 2 install)." />
+  </Target>
+</Project>

@@ -2,7 +2,11 @@ package coachless.ui;
 
 import coachless.GameSessionFramework.Network.PortMapper;
 import coachless.GameSessionFramework.session.GameSession;
+import coachless.data.CombatWatcher;
 import coachless.data.CurrentRun;
+import coachless.data.GameData;
+import coachless.data.Json;
+import coachless.data.ModInstaller;
 import coachless.data.LiveRunModel;
 import coachless.data.Names;
 import coachless.multiplayer.MultiplayerController;
@@ -14,7 +18,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
-
+import java.awt.image.BufferedImage;
+import java.util.Map;
 
 public class LivePanel extends JPanel implements MultiplayerController.Listener {
     private static final Color ACCENT = new Color(0x7C9CFF);
@@ -31,6 +36,8 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
     };
     private final List<PlayerView> playerViews = new ArrayList<>();
     private long lastSharedSave = -1;   // saveTime of the last run the host sent to the other players
+    private final CombatWatcher combatWatcher = new CombatWatcher();
+    private final BattleView battle = new BattleView(combatWatcher, new ModInstaller());
 
     //  multiplayer
     private static final String CARD_OFF = "off";
@@ -85,10 +92,12 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
         JPanel content = new JPanel();
         content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
         content.setOpaque(false);
-        for (JComponent c : new JComponent[] { header, playersBox, multi }) {
+        for (JComponent c : new JComponent[] { header, battle, playersBox, multi }) {
             c.setAlignmentX(Component.LEFT_ALIGNMENT);
         }
         content.add(header);
+        content.add(Box.createVerticalStrut(16));
+        content.add(battle);
         content.add(Box.createVerticalStrut(16));
         content.add(playersBox);
         content.add(Box.createVerticalStrut(16));
@@ -102,6 +111,7 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
         add(scroll, BorderLayout.CENTER);
 
         runModel.addListener(this::refresh);
+        combatWatcher.addListener(this::placePlayerCombat);
         refresh();
     }
 
@@ -112,6 +122,7 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
             runLine.setText(" ");
             status.setText(emptyMessage());
             syncPlayerViews(0);
+            placePlayerCombat();
             return;
         }
 
@@ -131,11 +142,38 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
                 status.setText("On the map (last room: " + roomName(type) + ")");
         }
 
+        battle.setAscension(run.ascension);
         syncPlayerViews(run.players.size());
         for (int i = 0; i < run.players.size(); i++) {
             playerViews.get(i).update(run, run.players.get(i), type);
         }
+        placePlayerCombat();
         shareWithParty(run);
+    }
+
+        // Puts your hand/piles/HP from the live fight under your own player (the one playing the fight's character)
+    private void placePlayerCombat() {
+        JComponent side = battle.playerPanel();
+        String fighter = battle.fightCharacter();
+        PlayerView target = null;
+        for (PlayerView v : playerViews) {
+            if (fighter != null && fighter.equals(GameData.bareId(v.characterId))) {
+                target = v;
+                break;
+            }
+        }
+        if (target == null && !playerViews.isEmpty()) target = playerViews.get(0);
+
+        for (PlayerView v : playerViews) {
+            if (v != target) v.combatSlot.removeAll();
+        }
+        if (target == null) {
+            if (side.getParent() != null) side.getParent().remove(side);
+        } else if (side.getParent() != target.combatSlot) {
+            target.combatSlot.add(side, BorderLayout.CENTER);
+        }
+        playersBox.revalidate();
+        playersBox.repaint();
     }
 
     // Host only: when the game saves a new version of the run, send it to everyone else
@@ -504,57 +542,106 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
                 : String.format("%.1f%%", pct);
     }
 
-    // One player's section: name/HP/gold, potions held, and their potion-chance card
+    // One player's section: potion chance (small), name/HP/gold, potions held, relics
     private static class PlayerView extends JPanel {
-        private final JLabel header = new JLabel(" ");
-        private final JLabel potions = new JLabel(" ");
         private final PotionCard card = new PotionCard();
+        private final JLabel header = new JLabel(" ");
+        private final JPanel potions = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
         private final RelicsPanel relics = new RelicsPanel();
+        final JPanel combatSlot = new JPanel(new BorderLayout());   // your side of the fight goes here
+        String characterId = "";
 
         PlayerView() {
             setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
             setOpaque(false);
             header.setFont(header.getFont().deriveFont(Font.BOLD, 16f));
-            potions.setForeground(UIManager.getColor("Label.disabledForeground"));
-            card.setMaximumSize(new Dimension(Integer.MAX_VALUE, 200));
-            for (JComponent c : new JComponent[] { header, potions, relics, card }) {
+            potions.setOpaque(false);
+            combatSlot.setOpaque(false);
+            for (JComponent c : new JComponent[] { header, potions, relics, combatSlot }) {
                 c.setAlignmentX(Component.LEFT_ALIGNMENT);
             }
             add(header);
-            add(Box.createVerticalStrut(16));
+            add(Box.createVerticalStrut(8));
             add(potions);
-            add(Box.createVerticalStrut(16));
+            add(Box.createVerticalStrut(12));
             add(relics);
-            add(Box.createVerticalStrut(16));
-            add(card);
+            add(Box.createVerticalStrut(12));
+            add(combatSlot);
         }
 
         void update(CurrentRun run, CurrentRun.PlayerInfo p, String roomType) {
-            header.setText(Names.PrettyPrint(p.characterId()) + "  -  HP " + p.hp() + "/" + p.maxHp()
+            characterId = p.characterId();
+            header.setText(Names.PrettyPrint(characterId) + "  -  HP " + p.hp() + "/" + p.maxHp()
                     + "  -  Gold " + p.gold());
-            StringBuilder held = new StringBuilder("Potions: ");
-            if (p.potions().isEmpty()) {
-                held.append("none");
-            } else {
-                for (int i = 0; i < p.potions().size(); i++) {
-                    if (i > 0) held.append(", ");
-                    held.append(Names.PrettyPrint(p.potions().get(i)));
-                }
-            }
-            held.append("  (").append(p.potions().size()).append("/").append(p.potionSlots()).append(" slots)");
-            potions.setText(held.toString());
-            relics.setRelics(p.relicsIds(), p.characterId());
+            updatePotions(p);
+            relics.setRelics(p.relicsIds(), characterId);
             updatePotionCard(card, run, p, roomType);
+        }
+
+        // potion pictures (hover for what they do), then empty slots
+        private void updatePotions(CurrentRun.PlayerInfo p) {
+            potions.removeAll();
+            JLabel title = new JLabel("Potions");
+            title.setForeground(UIManager.getColor("Label.disabledForeground"));
+            potions.add(title);
+            for (String id : p.potions()) potions.add(new PotionIcon(id));
+            for (int i = p.potions().size(); i < p.potionSlots(); i++) potions.add(new PotionIcon(null));
+            potions.add(Box.createHorizontalStrut(10));
+            potions.add(card);
+            potions.setMaximumSize(new Dimension(Integer.MAX_VALUE, potions.getPreferredSize().height));
+            potions.revalidate();
+            potions.repaint();
         }
     }
 
-    private static class PotionCard extends JPanel {
+    // One potion picture from /images/potions/, or an empty slot when id is null
+    private static class PotionIcon extends JComponent {
+        private static final int SIZE = 34;
+        private final BufferedImage img;
+        private final String name;
+
+        PotionIcon(String id) {
+            setPreferredSize(new Dimension(SIZE, SIZE));
+            if (id == null) {
+                img = null;
+                name = null;
+                setToolTipText("Empty potion slot");
+                return;
+            }
+            Map<String, Object> info = GameData.potion(id);
+            name = Json.str(info, "name", Names.PrettyPrint(id));
+            img = GameImages.get("potions", GameData.imageName(info, id), GameData.bareId(id).toLowerCase());
+            setToolTipText(GameText.tooltip(name, Json.str(info, "rarity", ""), Json.str(info, "description", "")));
+        }
+
+        @Override protected void paintComponent(Graphics g0) {
+            Graphics2D g = (Graphics2D) g0.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            if (name == null) {
+                g.setColor(new Color(255, 255, 255, 40));
+                g.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND, 1f, new float[] {3f, 3f}, 0f));
+                g.drawOval(4, 4, SIZE - 8, SIZE - 8);
+            } else if (!GameImages.draw(g, img, 0, 0, SIZE, SIZE)) {
+                g.setColor(ACCENT);
+                g.fillOval(4, 4, SIZE - 8, SIZE - 8);
+                g.setColor(Color.BLACK);
+                g.setFont(getFont().deriveFont(Font.BOLD, 12f));
+                String s = name.substring(0, 1);
+                FontMetrics fm = g.getFontMetrics();
+                g.drawString(s, (SIZE - fm.stringWidth(s)) / 2, (SIZE + fm.getAscent() - fm.getDescent()) / 2);
+            }
+            g.dispose();
+        }
+    }
+
+    // Small potion-drop chance pill that sits next to the potion slots. Hover it for the details.
+    private static class PotionCard extends JComponent {
+        private static final int H = 26, BAR = 46;
         private String title = "", big = "", line1 = "", line2 = "";
         private double fraction = Double.NaN;
 
         PotionCard() {
-            setOpaque(false);
-            setPreferredSize(new Dimension(300, 200));
+            setPreferredSize(new Dimension(120, H));
         }
 
         void show(String title, String big, String line1, String line2, double fraction) {
@@ -563,6 +650,13 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
             this.line1 = line1;
             this.line2 = line2;
             this.fraction = fraction;
+            setToolTipText("<html><b>Potion drop chance - " + escape(title) + "</b><br>" + escape(line1)
+                    + (line2.isEmpty() ? "" : "<br>" + escape(line2)) + "</html>");
+            FontMetrics fm = getFontMetrics(getFont().deriveFont(Font.BOLD, 13f));
+            int w = 12 + getFontMetrics(getFont().deriveFont(11f)).stringWidth("Drop") + 6
+                    + fm.stringWidth(big) + (Double.isNaN(fraction) ? 0 : 8 + BAR) + 12;
+            setPreferredSize(new Dimension(w, H));
+            revalidate();
             repaint();
         }
 
@@ -570,32 +664,29 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
             Graphics2D g = (Graphics2D) g0.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            int y = (getHeight() - H) / 2;
             g.setColor(UIManager.getColor("Panel.background").brighter());
-            g.fillRoundRect(0, 0, getWidth(), getHeight(), 20, 20);
+            g.fillRoundRect(0, y, getWidth(), H, H, H);
 
-            int x = 24, w = getWidth() - 48;
-            Color muted = UIManager.getColor("Label.disabledForeground");
-            Color text = UIManager.getColor("Label.foreground");
+            int x = 12, mid = y + H / 2;
+            g.setFont(getFont().deriveFont(11f));
+            g.setColor(UIManager.getColor("Label.disabledForeground"));
+            FontMetrics fm = g.getFontMetrics();
+            g.drawString("Drop", x, mid + (fm.getAscent() - fm.getDescent()) / 2);
+            x += fm.stringWidth("Drop") + 6;
 
-            g.setFont(getFont().deriveFont(Font.BOLD, 14f));
-            g.setColor(muted);
-            g.drawString("POTION CHANCE  -  " + title, x, 36);
-
-            g.setFont(getFont().deriveFont(Font.BOLD, 46f));
-            g.setColor(text);
-            g.drawString(big, x, 92);
+            g.setFont(getFont().deriveFont(Font.BOLD, 13f));
+            g.setColor(UIManager.getColor("Label.foreground"));
+            fm = g.getFontMetrics();
+            g.drawString(big, x, mid + (fm.getAscent() - fm.getDescent()) / 2);
+            x += fm.stringWidth(big) + 8;
 
             if (!Double.isNaN(fraction)) {
-                g.setColor(new Color(0, 0, 0, 60));
-                g.fillRoundRect(x, 108, w, 10, 10, 10);
+                g.setColor(new Color(0, 0, 0, 70));
+                g.fillRoundRect(x, mid - 3, BAR, 6, 6, 6);
                 g.setColor(ACCENT);
-                g.fillRoundRect(x, 108, (int) (w * Math.max(0, Math.min(1, fraction))), 10, 10, 10);
+                g.fillRoundRect(x, mid - 3, (int) (BAR * Math.max(0, Math.min(1, fraction))), 6, 6, 6);
             }
-
-            g.setFont(getFont().deriveFont(13f));
-            g.setColor(muted);
-            g.drawString(line1, x, 146);
-            g.drawString(line2, x, 170);
             g.dispose();
         }
     }

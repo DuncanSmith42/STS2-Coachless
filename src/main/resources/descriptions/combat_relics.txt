@@ -1,10 +1,3 @@
-# Relics that matter during a fight (one id per line, '#' starts a comment).
-# Relics in relics.json that are NOT listed here are hidden by the "Combat only" filter.
-# Edit freely: add a line to show a relic, delete a line to hide it.
-#
-# Left out on purpose (money, rewards, shops, rest sites, map, deck changes on pickup, healing after a fight):
-# e.g. Golden Pearl, Burning Blood, Meat on the Bone, Chosen Cheese, War Hammer, Juzu Bracelet.
-# Included although borderline: Girya (Strength from rest sites), Byrdpip (fights with you).
 AKABEKO
 ANCHOR
 FAKE_ANCHOR
@@ -12,7 +5,6 @@ ART_OF_WAR
 BAG_OF_MARBLES
 BAG_OF_PREPARATION
 BEATING_REMNANT
-BELLOWS
 BELT_BUCKLE
 BIG_HAT
 BIG_MUSHROOM
@@ -22,11 +14,9 @@ BLOOD_VIAL
 FAKE_BLOOD_VIAL
 BLOOD_SOAKED_ROSE
 BONE_FLUTE
-BONE_TEA
 BOOK_REPAIR_KNIFE
 BOOKMARK
 BOOMING_CONCH
-BOUND_PHYLACTERY
 BREAD
 BRILLIANT_SCARF
 BRIMSTONE
@@ -41,7 +31,6 @@ CHARONS_ASHES
 CHEMICAL_X
 CHOICES_PARADOX
 CLOAK_CLASP
-CRACKED_CORE
 CROSSBOW
 DATA_DISK
 DAUGHTER_OF_THE_WIND
@@ -114,7 +103,6 @@ PARRYING_SHIELD
 PEN_NIB
 PENDULUM
 PERMAFROST
-PETRIFIED_TOAD
 PHILOSOPHERS_STONE
 PHYLACTERY_UNBOUND
 POCKETWATCH
