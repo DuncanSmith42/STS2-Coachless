@@ -23,10 +23,18 @@ public final class ModInstaller {
 
     private final Preferences prefs = Preferences.userNodeForPackage(ModInstaller.class);
     private Path gameDir;
+    private Path strayModFolder;
 
     public ModInstaller() {
         String saved = prefs.get("gameDir", "");
-        if (!saved.isEmpty() && looksLikeGame(Path.of(saved))) gameDir = Path.of(saved);
+        if (!saved.isEmpty()) {
+            Path p = Path.of(saved);
+            if (looksLikeGame(p)) {
+                gameDir = p;
+            } else if (Files.isRegularFile(p.resolve("mods").resolve(MOD_NAME).resolve(FILES[1]))) {
+                strayModFolder = p.resolve("mods").resolve(MOD_NAME);
+            }
+        }
         if (gameDir == null) gameDir = detect();
     }
 
@@ -35,12 +43,39 @@ public final class ModInstaller {
 
     public Path gameDir() { return gameDir; }
 
-    // The player picked the game folder by hand (when we couldn't find it). Returns false if it doesn't look right.
-    public boolean setGameDir(Path dir) {
-        if (!looksLikeGame(dir)) return false;
+    /**
+    //  * The player picked the game folder by hand. Picking a folder inside the game (like mods/) also works:
+    //  * we walk up until we find the game. Returns false if it isn't the game folder.
+     */
+    public boolean setGameDir(Path picked) {
+        Path dir = findGameDir(picked);
+        if (dir == null) return false;
         gameDir = dir;
         prefs.put("gameDir", dir.toString());
         return true;
+    }
+
+    /** Where the mod goes (or went): <game>/mods/CoachlessLive, or null if the game folder isn't known. */
+    public Path modFolder() { return gameDir == null ? null : modDir(); }
+
+    // /** A copy of the mod left in a folder that isn't the game (from an earlier wrong pick), or null. */
+    public Path strayModFolder() { return strayModFolder; }
+
+    // /** True if our mod files are in the current game folder. */
+    public boolean isInstalledHere() {
+        return gameDir != null && Files.isRegularFile(modDir().resolve(FILES[1]));
+    }
+
+    // /** Removes our mod files (and the CoachlessLive folder if that leaves it empty) from the current game folder. */
+    public void uninstall() throws IOException {
+        if (gameDir == null) return;
+        Path dir = modDir();
+        for (String f : FILES) Files.deleteIfExists(dir.resolve(f));
+        try (var left = Files.list(dir)) {
+            if (left.findAny().isEmpty()) Files.delete(dir);
+        } catch (NoSuchFileException ignored) {
+            // folder was already gone
+        }
     }
 
     public Status status() {
@@ -71,8 +106,24 @@ public final class ModInstaller {
 
     // finding the game
 
+    // /** The game folder holds SlayTheSpire2.exe / .pck / .app or a data_sts2_... folder. */
     private static boolean looksLikeGame(Path dir) {
-        return dir != null && Files.isDirectory(dir);
+        if (dir == null || !Files.isDirectory(dir)) return false;
+        try (var children = Files.list(dir)) {
+            return children.map(c -> c.getFileName().toString().toLowerCase())
+                    .anyMatch(n -> n.startsWith("slaythespire2") || n.startsWith("data_sts2") || n.equals("sts2.dll"));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    // /** The picked folder, or the closest folder above it, that is the game folder (null if none). */
+    private static Path findGameDir(Path picked) {
+        Path p = picked == null ? null : picked.toAbsolutePath();
+        for (int i = 0; p != null && i < 5; i++, p = p.getParent()) {
+            if (looksLikeGame(p)) return p;
+        }
+        return null;
     }
 
     // Looks in the usual Steam places, including extra library folders listed in libraryfolders.vdf.

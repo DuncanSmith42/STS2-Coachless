@@ -39,6 +39,7 @@ public class BattleView extends JPanel {
     private final JLabel turnLabel = new JLabel(" ");
     private final JLabel modStatus = new JLabel(" ");
     private final JButton installBtn = new JButton("Install combat tracker");
+    private final JButton folderBtn = new JButton("Change game folder...");
     private final JLabel emptyLabel = new JLabel(" ");
     private final JPanel enemiesBox = new JPanel(new WrapLayout(FlowLayout.LEFT, 12, 12));
     private final JPanel playerBox = new RoundPanel(new BorderLayout(16, 0));
@@ -57,6 +58,8 @@ public class BattleView extends JPanel {
         modStatus.setForeground(muted());
         emptyLabel.setForeground(muted());
         installBtn.addActionListener(e -> onInstall());
+        folderBtn.addActionListener(e -> onChangeFolder());
+        folderBtn.putClientProperty("JButton.buttonType", "borderless");
 
         JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
         left.setOpaque(false);
@@ -67,6 +70,7 @@ public class BattleView extends JPanel {
         right.setOpaque(false);
         right.add(modStatus);
         right.add(installBtn);
+        right.add(folderBtn);
         JPanel top = new JPanel(new BorderLayout());
         top.setOpaque(false);
         top.add(left, BorderLayout.WEST);
@@ -852,9 +856,15 @@ public class BattleView extends JPanel {
     // ================= install button ==========================================
 
     private void updateInstallRow() {
-        switch (installer.status()) {
+        ModInstaller.Status st = installer.status();
+        folderBtn.setVisible(st != ModInstaller.Status.NO_BUNDLED_FILES && st != ModInstaller.Status.GAME_NOT_FOUND);
+        Path where = installer.modFolder();
+        String tip = where == null ? null : "Mod folder: " + where;
+        modStatus.setToolTipText(tip);
+        folderBtn.setToolTipText(tip);
+        switch (st) {
             case INSTALLED:
-                modStatus.setText(" ");
+                modStatus.setText("Combat tracker installed");
                 installBtn.setVisible(false);
                 break;
             case OUTDATED:
@@ -878,22 +888,61 @@ public class BattleView extends JPanel {
         }
     }
 
+    /** Asks for the Slay the Spire 2 folder. Returns false if the player cancelled or picked a wrong folder. */
+    private boolean pickGameFolder() {
+        JFileChooser fc = new JFileChooser();
+        fc.setDialogTitle("Select the Slay the Spire 2 install folder");
+        fc.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+        if (installer.gameDir() != null) fc.setCurrentDirectory(installer.gameDir().toFile());
+        if (fc.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return false;
+        if (!installer.setGameDir(fc.getSelectedFile().toPath())) {
+            JOptionPane.showMessageDialog(this,
+                    "<html>That isn't the Slay the Spire 2 folder.<br>Pick the folder that has SlayTheSpire2.exe in it "
+                            + "(in Steam: right-click the game > Manage > Browse local files).</html>",
+                    "Combat tracker", JOptionPane.WARNING_MESSAGE);
+            return false;
+        }
+        return true;
+    }
+
     private void onInstall() {
-        if (installer.status() == ModInstaller.Status.GAME_NOT_FOUND) {
-            JFileChooser fc = new JFileChooser();
-            fc.setDialogTitle("Select the Slay the Spire 2 install folder");
-            fc.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
-            if (fc.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
-            Path dir = fc.getSelectedFile().toPath();
-            if (!installer.setGameDir(dir)) {
-                JOptionPane.showMessageDialog(this, "That doesn't look like the game folder.", "Combat tracker",
-                        JOptionPane.WARNING_MESSAGE);
-                return;
+        if (installer.status() == ModInstaller.Status.GAME_NOT_FOUND && !pickGameFolder()) return;
+        install();
+    }
+
+    /** Moves the mod to a different game folder, offering to remove the copy from the old one. */
+    private void onChangeFolder() {
+        // the copy to clean up: the one in the current folder, or one left in a wrong folder from before
+        boolean wasInstalled = installer.isInstalledHere() || installer.strayModFolder() != null;
+        Path oldFolder = installer.isInstalledHere() ? installer.modFolder() : installer.strayModFolder();
+        if (!pickGameFolder()) return;
+        Path newFolder = installer.modFolder();
+        if (newFolder.equals(oldFolder)) {
+            refresh();
+            return;
+        }
+        if (wasInstalled) {
+            int answer = JOptionPane.showConfirmDialog(this,
+                    "<html>Remove the old copy of the mod from<br>" + GameText.esc(oldFolder.toString()) + " ?</html>",
+                    "Combat tracker", JOptionPane.YES_NO_OPTION);
+            if (answer == JOptionPane.YES_OPTION) {
+                try {
+                    new ModInstaller(oldFolder.getParent().getParent()).uninstall();
+                } catch (IOException ex) {
+                    JOptionPane.showMessageDialog(this, "Could not remove the old copy: " + ex.getMessage(),
+                            "Combat tracker", JOptionPane.WARNING_MESSAGE);
+                }
             }
         }
+        if (installer.status() != ModInstaller.Status.INSTALLED) install();
+        else refresh();
+    }
+
+    private void install() {
         try {
             installer.install();
-            JOptionPane.showMessageDialog(this, "Installed. Restart Slay the Spire 2 and accept the mod prompt.",
+            JOptionPane.showMessageDialog(this, "<html>Installed in " + GameText.esc(installer.modFolder().toString())
+                            + "<br>Restart Slay the Spire 2 and accept the mod prompt.</html>",
                     "Combat tracker", JOptionPane.INFORMATION_MESSAGE);
         } catch (IOException ex) {
             JOptionPane.showMessageDialog(this, "Could not install: " + ex.getMessage(), "Combat tracker",
