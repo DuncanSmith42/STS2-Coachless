@@ -16,7 +16,7 @@ public class SaveQueries {
         }
     }
 
-    public record CardRow(String name, long picked, long skipped, long won, long lost) {
+    public record CardRow(String id, String name, long picked, long skipped, long won, long lost) {
         public double PickRate() {
             long offered = picked + skipped;
             if (offered == 0) {return Double.NaN;}
@@ -69,7 +69,7 @@ public class SaveQueries {
         for (Map.Entry<String, long[]> e : total.entrySet()) {
             long [] v = e.getValue();
             if (v[0] + v[1] + v[2] + v[3] > 0) {
-                rows.add(new CardRow(Names.PrettyPrint(e.getKey()), v[0], v[1], v[2], v[3]));
+                rows.add(new CardRow(e.getKey(), Names.PrettyPrint(e.getKey()), v[0], v[1], v[2], v[3]));
             }
         }
         return rows;
