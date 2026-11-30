@@ -65,7 +65,8 @@ public class BattleView extends JPanel {
         emptyLabel.setForeground(muted());
         installBtn.addActionListener(e -> onInstall());
         folderBtn.addActionListener(e -> onChangeFolder());
-        folderBtn.putClientProperty("JButton.buttonType", "borderless");
+        folderBtn.setFont(folderBtn.getFont().deriveFont(12f));
+        folderBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
 
         JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
         left.setOpaque(false);
@@ -1184,7 +1185,7 @@ public class BattleView extends JPanel {
         try {
             installer.install();
             JOptionPane.showMessageDialog(this, "<html>Installed in " + GameText.esc(installer.modFolder().toString())
-                            + "<br>Restart Slay the Spire 2 and accept the mod prompt.</html>",
+                    + "<br>Restart Slay the Spire 2 and launch the modded version of the game.</html>",
                     "Combat tracker", JOptionPane.INFORMATION_MESSAGE);
         } catch (IOException ex) {
             JOptionPane.showMessageDialog(this, "Could not install: " + ex.getMessage(), "Combat tracker",

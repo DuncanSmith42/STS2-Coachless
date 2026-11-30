@@ -1,20 +1,29 @@
-# Maven build output
+# ---- Java / Maven ----
 target/
+*.class
+*.log
+hs_err_pid*
 
-# Editor files (VS Code, IntelliJ, Eclipse)
+# ---- C# mod build output (mod-source) ----
+bin/
+obj/
+*.pdb
+*.user
+*.suo
+.vs/
+*.nupkg
+project.lock.json
+
+# ---- Editors ----
 .vscode/
 .idea/
 *.iml
 .classpath
 .project
 .settings/
-bin/
+.factorypath
 
-# Java
-*.class
-*.log
-hs_err_pid*
-
-# OS junk
+# ---- OS junk ----
 .DS_Store
 Thumbs.db
+desktop.ini

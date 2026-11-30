@@ -59,6 +59,11 @@ public final class CombatWatcher {
     /** True if the file exists and (when the mod sends heartbeats) the game is still running with the mod. */
     public boolean modIsReporting() { return state != null && !stale(); }
 
+    /** The latest snapshot while the reward screen is open (its rewards list is filled in), else null. */
+    public CombatState rewardScreen() {
+        return state != null && !state.rewards.isEmpty() && !stale() ? state : null;
+    }
+
     private boolean stale() { return state.version >= 2 && !isFresh(); }
 
     private boolean isFresh() {

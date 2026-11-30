@@ -43,10 +43,9 @@ public final class ModInstaller {
 
     public Path gameDir() { return gameDir; }
 
-    /**
-    //  * The player picked the game folder by hand. Picking a folder inside the game (like mods/) also works:
-    //  * we walk up until we find the game. Returns false if it isn't the game folder.
-     */
+
+    // The player picked the game folder by hand. Picking a folder inside the game (like mods/) also works:
+    // we walk up until we find the game. Returns false if it isn't the game folder.
     public boolean setGameDir(Path picked) {
         Path dir = findGameDir(picked);
         if (dir == null) return false;
@@ -55,18 +54,18 @@ public final class ModInstaller {
         return true;
     }
 
-    /** Where the mod goes (or went): <game>/mods/CoachlessLive, or null if the game folder isn't known. */
+    // Where the mod goes (or went): <game>/mods/CoachlessLive, or null if the game folder isn't known
     public Path modFolder() { return gameDir == null ? null : modDir(); }
 
-    // /** A copy of the mod left in a folder that isn't the game (from an earlier wrong pick), or null. */
+    // A copy of the mod left in a folder that isn't the game (from an earlier wrong pick), or null
     public Path strayModFolder() { return strayModFolder; }
 
-    // /** True if our mod files are in the current game folder. */
+    // True if our mod files are in the current game folder. */
     public boolean isInstalledHere() {
         return gameDir != null && Files.isRegularFile(modDir().resolve(FILES[1]));
     }
 
-    // /** Removes our mod files (and the CoachlessLive folder if that leaves it empty) from the current game folder. */
+    // Removes our mod files (and the CoachlessLive folder if that leaves it empty) from the current game folder. 
     public void uninstall() throws IOException {
         if (gameDir == null) return;
         Path dir = modDir();
@@ -86,15 +85,34 @@ public final class ModInstaller {
         if (!Files.isRegularFile(installedJson) || !Files.isRegularFile(modDir().resolve(FILES[1]))) {
             return Status.NOT_INSTALLED;
         }
-        return bundled.equals(versionIn(readQuietly(installedJson))) ? Status.INSTALLED : Status.OUTDATED;
+        if (!bundled.equals(versionIn(readQuietly(installedJson)))) return Status.OUTDATED;
+        // same version number but a rebuilt DLL (version not bumped): still counts as an update
+        return sameDll(modDir().resolve(FILES[1])) ? Status.INSTALLED : Status.OUTDATED;
     }
 
-    /** Copies the bundled mod into <game>/mods/CoachlessLive/ (replacing an older copy). */
+    private static byte[] bundledDll;   // read once from resources
+
+    // True if the installed DLL is byte-for-byte the one bundled in the app.
+    private static boolean sameDll(Path installed) {
+        try {
+            if (bundledDll == null) {
+                try (InputStream in = ModInstaller.class.getResourceAsStream("/mod/" + FILES[1])) {
+                    if (in == null) return true;
+                    bundledDll = in.readAllBytes();
+                }
+            }
+            return java.util.Arrays.equals(bundledDll, Files.readAllBytes(installed));
+        } catch (IOException e) {
+            return true;
+        }
+    }
+
+    //Copies the bundled mod into <game>/mods/CoachlessLive/ (replacing an older copy).
     public void install() throws IOException {
         if (gameDir == null) throw new IOException("Game folder not found");
         Path dir = modDir();
         Files.createDirectories(dir);
-        for (String f : FILES) {
+        for (String f : new String[] { FILES[1], FILES[0] }) {
             try (InputStream in = ModInstaller.class.getResourceAsStream("/mod/" + f)) {
                 if (in == null) throw new IOException("This build doesn't include " + f);
                 Files.copy(in, dir.resolve(f), StandardCopyOption.REPLACE_EXISTING);
@@ -106,7 +124,7 @@ public final class ModInstaller {
 
     // finding the game
 
-    // /** The game folder holds SlayTheSpire2.exe / .pck / .app or a data_sts2_... folder. */
+    // The game folder holds SlayTheSpire2.exe / .pck / .app or a data_sts2_... folder
     private static boolean looksLikeGame(Path dir) {
         if (dir == null || !Files.isDirectory(dir)) return false;
         try (var children = Files.list(dir)) {
@@ -117,7 +135,7 @@ public final class ModInstaller {
         }
     }
 
-    // /** The picked folder, or the closest folder above it, that is the game folder (null if none). */
+    // The picked folder, or the closest folder above it, that is the game folder (null if none)
     private static Path findGameDir(Path picked) {
         Path p = picked == null ? null : picked.toAbsolutePath();
         for (int i = 0; p != null && i < 5; i++, p = p.getParent()) {

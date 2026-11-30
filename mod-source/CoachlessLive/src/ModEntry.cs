@@ -1,6 +1,5 @@
 // CoachlessLive - writes the live combat state of Slay the Spire 2 to a JSON file
 // so the STS Coachless app can display it.
-//
 // Which game classes/fields to read was learned from AI-Ascension's sts2-game-mod (MIT).
 // See THIRD_PARTY_NOTICES.md.
 

@@ -23,6 +23,20 @@ internal static class Reflect
         }
     }
 
+    /// <summary>Reads a private field by name (null if it doesn't exist).</summary>
+    public static object? Field(object? host, string field)
+    {
+        try
+        {
+            return host?.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+                ?.GetValue(host);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     public static int? Int(object? host, string property) => Value(host, property) switch
     {
         int v => v,

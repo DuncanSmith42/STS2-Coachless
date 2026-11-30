@@ -1,6 +1,5 @@
 // Reads the current run/combat from the game and turns it into plain dictionaries/lists
 // that System.Text.Json can serialize.
-//
 // Fields the reference mod reads directly are accessed directly here. Fields that are less
 // certain (block, powers, text) are read by name through Reflect, so if a game update renames
 // one, that value becomes null instead of the whole mod failing to load.
@@ -45,6 +44,7 @@ internal static class CombatSnapshot
         root["in_combat"] = inCombat;
         root["seed"] = runState.Rng.StringSeed;
         root["player"] = PlayerInfo(player, playerCombat);
+        root["rewards"] = RewardsSnapshot.Capture();   // null unless the reward screen is open
 
         if (!inCombat || playerCombat == null || combatState == null) return root;
 
@@ -93,7 +93,7 @@ internal static class CombatSnapshot
         };
     }
 
-    private static Dictionary<string, object?> CardInfo(CardModel card, bool inHand)
+    internal static Dictionary<string, object?> CardInfo(CardModel card, bool inHand)
     {
         var info = new Dictionary<string, object?>
         {
