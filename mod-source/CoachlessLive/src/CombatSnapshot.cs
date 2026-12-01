@@ -245,7 +245,7 @@ internal static class CombatSnapshot
             {
                 ["id"] = Reflect.Id(power),
                 ["name"] = Reflect.Text(power, "Title") ?? Reflect.Text(power, "Name"),
-                ["amount"] = Reflect.Int(power, "Amount"),
+                ["amount"] = Reflect.Int(power, "DisplayAmount") ?? Reflect.Int(power, "Amount"),
             });
         }
         return result;

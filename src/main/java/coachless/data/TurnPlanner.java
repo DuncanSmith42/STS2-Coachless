@@ -22,6 +22,8 @@ import java.util.regex.Pattern;
 // - cards that give energy or stars right away (Regent cards can't spend more stars than you have)
 // - X-cost cards use the energy that's left; X-star cards (Stardust) use the stars that are left
 // - Replay (Glam and other enchantments): the card is played again for free
+// - Slow on an enemy: every card played makes your attacks hit it 10% harder this turn, so non-attacks
+//   go first and the biggest attack last
 // - orbs (Defect): Channel (a full row evokes the oldest orb first), Evoke cards, Focus, and every orb's
 //   end-of-turn passive (Lightning / Glass damage and Frost block happen before the enemies act)
 // - allies like the Necrobinder's Osty: enemy damage goes to your block, then Osty's block and HP,
@@ -162,7 +164,12 @@ public final class TurnPlanner {
 
         List<Move> order = new ArrayList<>(cards);
         boolean perOrb = cards.stream().anyMatch(m -> m.attacks() && m.hitsPerOrb());
-        order.sort((a, b) -> Integer.compare(rank(a, perOrb), rank(b, perOrb)));   // stable: same rank keeps hand order
+        boolean slowed = s.enemies.stream().anyMatch(e -> has(e.powers(), "SLOW"));
+        order.sort((a, b) -> {
+            int byRank = Integer.compare(rank(a, perOrb, slowed), rank(b, perOrb, slowed));
+            if (byRank != 0 || !slowed || !a.attacks() || !b.attacks()) return byRank;   // stable: keeps hand order
+            return Integer.compare(a.damage() * a.hits(), b.damage() * b.hits());   // Slow: biggest hit last
+        });
 
         List<Plan> plans = new ArrayList<>();
         if (s.enemies.isEmpty()) {
@@ -178,8 +185,11 @@ public final class TurnPlanner {
     // Order: energy / stars, setup and channeling, then anything random (Sword Boomerang, evoking Lightning)
     // so you see where it landed before choosing targets, then attacks (Vulnerable first), attacks that count
     // your orbs (Barrage), block, X cards last. Evoking waits until after Barrage when Barrage needs the orbs.
-    private static int rank(Move m, boolean perOrbAttack) {
+    // Against a Slowed enemy every card played makes later attacks hit 10% harder, so all non-attacks go
+    // first and the attacks go smallest to biggest.
+    private static int rank(Move m, boolean perOrbAttack, boolean slowed) {
         if (m.xCost() || m.starX()) return 9;
+        if (slowed && !m.attacks() && m.evokeNext() == 0 && m.evokeAll() == 0) return m.gives() ? 0 : 1;
         boolean evokes = m.evokeNext() != 0 || m.evokeAll() > 0;
         if (evokes) return perOrbAttack ? 7 : 2;
         if (m.gives() && !m.attacks()) return 0;
@@ -212,6 +222,7 @@ public final class TurnPlanner {
         final CombatState s;
         final int focus, xEnergy, xStars, n;
         final int[] hp, block, strengthDown, poison, doom;
+        final int[] slow;   // Slow: cards played this turn (each = +10% attack damage taken), -1 = no Slow
         final boolean[] vulnerable, weakened, dead;
         final List<Orb> orbs = new ArrayList<>();
         final int orbSlots;
@@ -230,6 +241,7 @@ public final class TurnPlanner {
             strengthDown = new int[n];
             poison = new int[n];
             doom = new int[n];
+            slow = new int[n];
             vulnerable = new boolean[n];
             weakened = new boolean[n];
             dead = new boolean[n];
@@ -240,6 +252,7 @@ public final class TurnPlanner {
                 poison[e] = amount(en.powers(), "POISON");
                 doom[e] = amount(en.powers(), "DOOM");
                 vulnerable[e] = amount(en.powers(), "VULNERABLE") > 0;
+                slow[e] = has(en.powers(), "SLOW") ? Math.max(0, amount(en.powers(), "SLOW")) : -1;
                 weakened[e] = amount(en.powers(), "WEAK") > 0;
             }
             strength = amount(s.powers, "STRENGTH");
@@ -330,6 +343,7 @@ public final class TurnPlanner {
                     double perHit = m.damage() + strength;
                     if (weak) perHit *= 0.75;
                     if (vulnerable[e]) perHit *= 1.5;
+                    if (slow[e] > 0) perHit *= 1 + 0.1 * slow[e];
                     int total = Math.max(0, (int) Math.floor(perHit)) * hits;
                     if (e == focus) dealtToFocus = total;
                     int lost = hit(e, total, notes);
@@ -384,6 +398,8 @@ public final class TurnPlanner {
             if (m.energy() > 0) notes.add("+" + m.energy() + " energy");
             if (m.starGain() > 0) notes.add("+" + m.starGain() + (m.starGain() == 1 ? " star" : " stars"));
             if (m.focus() > 0) notes.add("+" + m.focus() + " Focus");
+            // Slow counts every card played (after it resolves), so later attacks hit harder
+            for (int e = 0; e < n; e++) if (slow[e] >= 0) slow[e]++;
         }
 
         // Damage to one enemy: block first, then HP. Returns the HP it lost.
@@ -749,6 +765,15 @@ public final class TurnPlanner {
         } catch (NumberFormatException e) {
             return 0;
         }
+    }
+
+    private static boolean has(List<CombatState.Power> powers, String key) {
+        for (CombatState.Power p : powers) {
+            String id = GameData.bareId(p.id());
+            if (id.endsWith("_POWER")) id = id.substring(0, id.length() - 6);
+            if (id.equals(key) || p.name().equalsIgnoreCase(key)) return true;
+        }
+        return false;
     }
 
     private static int amount(List<CombatState.Power> powers, String key) {
