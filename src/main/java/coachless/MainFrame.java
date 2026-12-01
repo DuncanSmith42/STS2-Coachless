@@ -28,13 +28,14 @@ public class MainFrame extends JFrame {
         setDefaultCloseOperation(EXIT_ON_CLOSE);
         setPreferredSize(new Dimension(1280, 720));
 
+        // the added folders are for Live Run and Map; the stats use the profiles picked in the Profiles menu
         SaveFileManager saves = new SaveFileManager(new ProgressFileType(), new CurrentRunFileType());
-        PersonalStats personal = new PersonalStats(saves);
+        PersonalStats personal = new PersonalStats();
         LiveRunModel runModel = new LiveRunModel(saves);   // picks which run Live Run + Map show
 
         JTabbedPane tabs = new JTabbedPane();
         tabs.addTab("Compare", new ComparePanel(personal, new GlobalStats()));
-        tabs.addTab("Monsters", new MonsterPanel(saves));
+        tabs.addTab("Monsters", new MonsterPanel());
         tabs.addTab("Cards", new CardStatsPanel());
         tabs.addTab("Relics", new RelicStatsPanel());
         tabs.addTab("Live Run", new LivePanel(runModel));

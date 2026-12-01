@@ -5,14 +5,10 @@ import java.util.List;
 import java.util.Map;
 
 public class PersonalStats implements StatsProvider {
-    private final SaveFileManager saves;
- 
-    public PersonalStats(SaveFileManager saves) { this.saves = saves; }
-
     @Override
     public Map<String, Double> load() {
         Map<String, Double> m = new LinkedHashMap<>();
-        List<ProgressSave> all = saves.validSaves();
+        List<ProgressSave> all = Profiles.progressSaves();
  
         long wins = 0, runs = 0, seconds = 0, streak = 0;
         for (ProgressSave s : all) {
@@ -31,6 +27,6 @@ public class PersonalStats implements StatsProvider {
     
     @Override
     public void addChangeListener(Runnable listener) {
-        saves.addListener(listener);
+        Profiles.addListener(listener);
     }
 }

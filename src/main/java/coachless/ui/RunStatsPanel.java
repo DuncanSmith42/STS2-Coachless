@@ -1,22 +1,29 @@
 package coachless.ui;
 
+import coachless.data.Profiles;
 import coachless.data.RunHistory;
 
 import javax.swing.*;
 import javax.swing.table.AbstractTableModel;
 import javax.swing.table.DefaultTableCellRenderer;
+import javax.swing.table.TableColumn;
 import javax.swing.table.TableRowSorter;
 import java.awt.*;
 import java.awt.event.MouseEvent;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.TreeSet;
 import java.util.prefs.Preferences;
 
 // Shared look for the stats tabs built from your run history (Cards, Relics): a title, a character filter,
-// tick boxes, Refresh / History folder buttons, a summary line and a sortable table with icons,
+// tick boxes, Refresh / Compare friend buttons, a summary line and a sortable table with icons,
 // percentages and "vs. overall" points (green = better than your usual win rate, red = worse).
+// Your runs come from the profiles picked in the Profiles menu. A friend's runs are kept apart from them
+// and only fill the extra "Friend ..." columns, which are hidden until a friend's folder is picked.
 // A tab only says which columns it has and how to turn the runs into rows.
 abstract class RunStatsPanel extends JPanel {
     protected enum Kind { ICON, TEXT, COUNT, PERCENT, POINTS }
@@ -25,10 +32,19 @@ abstract class RunStatsPanel extends JPanel {
 
     private static final String ALL = "All characters";
     private static final String ANY_PLAYERS = "Any players";
-    private static final String PREF_FOLDER = "runHistoryFolder";
+
+    // The friend being compared with, or null. Shared by the tabs; forgotten when the app closes.
+    private static Path friendFolder;
+    private static RunHistory.Friend friend;
 
     protected final Preferences prefs = Preferences.userNodeForPackage(RunStatsPanel.class);
-    private final List<Column> columns;
+    private final List<Column> columns;        // the tab's own columns, then the friend columns
+    private final int ownColumns;              // how many of them are the tab's own
+    private final int[] friendSources;         // the own column each friend column repeats (not the last one)
+    private final int winColumn;               // the own column holding "Win %"
+    private final List<TableColumn> friendTableColumns = new ArrayList<>();
+    private final int defaultSort;
+    private final JButton compare = new JButton();
     private final JComboBox<String> character = new JComboBox<>(new String[] { ALL });
     private final JComboBox<String> playerCount = new JComboBox<>(new String[] { ANY_PLAYERS });
     private final JCheckBox enoughRuns;
@@ -41,12 +57,22 @@ abstract class RunStatsPanel extends JPanel {
     private final TableRowSorter<Model> sorter;
     private JButton refresh;
     private List<RunHistory.Run> runs = List.of();
-    private Path folder;
+    private boolean friendShown;
     private boolean loading;
 
     protected RunStatsPanel(String title, List<Column> columns, int sortColumn) {
         super(new BorderLayout(0, 8));
-        this.columns = columns;
+        ownColumns = columns.size();
+        defaultSort = sortColumn;
+        friendSources = java.util.stream.IntStream.range(0, ownColumns)
+                .filter(c -> c == runsColumn() || columns.get(c).kind() == Kind.PERCENT).toArray();
+        winColumn = columns.stream().map(Column::name).toList().indexOf("Win %");
+        this.columns = new ArrayList<>(columns);
+        for (int c : friendSources) {
+            String name = columns.get(c).name();
+            this.columns.add(new Column("Friend " + name.toLowerCase(), columns.get(c).kind(), 0));
+        }
+        this.columns.add(new Column("vs. friend", Kind.POINTS, 0));
         setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
 
         JLabel heading = new JLabel(title);
@@ -55,9 +81,11 @@ abstract class RunStatsPanel extends JPanel {
 
         JButton refresh = new JButton("Refresh");
         this.refresh = refresh;
-        refresh.addActionListener(e -> reload());
-        JButton pick = new JButton("History folder...");
-        pick.addActionListener(e -> pickFolder());
+        refresh.addActionListener(e -> {
+            if (friendFolder != null) friend = RunHistory.loadFriend(friendFolder, Profiles.accountIds());
+            reload();
+        });
+        compare.addActionListener(e -> toggleFriend());
         character.addActionListener(e -> { if (!loading) rebuild(); });
         playerCount.addActionListener(e -> { if (!loading) rebuild(); });
         playerCount.setToolTipText("Only count runs with this many players");
@@ -69,7 +97,7 @@ abstract class RunStatsPanel extends JPanel {
         filters.add(playerCount);
         enoughRuns = addFilter("At least 3 runs", "minRuns", true);
         filters.add(refresh);
-        filters.add(pick);
+        filters.add(compare);
 
         JPanel top = new JPanel(new BorderLayout(0, 4));
         top.setOpaque(false);
@@ -91,15 +119,27 @@ abstract class RunStatsPanel extends JPanel {
         table.setShowGrid(false);
         sorter = new TableRowSorter<>(model);
         table.setRowSorter(sorter);
+        // "-" rows stay at the bottom, whichever way a column is sorted
+        for (int c = 0; c < this.columns.size(); c++) {
+            if (model.getColumnClass(c) == Double.class) {
+                sorter.setComparator(c, new TablePanel.MissingLastComparator(sorter, c));
+            }
+        }
         sorter.setSortKeys(List.of(new RowSorter.SortKey(sortColumn, SortOrder.DESCENDING)));
-        for (int c = 0; c < columns.size(); c++) {
+        for (int c = 0; c < this.columns.size(); c++) {
             var col = table.getColumnModel().getColumn(c);
-            col.setCellRenderer(new Renderer(columns.get(c).kind()));
+            col.setCellRenderer(new Renderer(this.columns.get(c).kind()));
+            if (c >= ownColumns) {
+                friendTableColumns.add(col);
+                continue;
+            }
             if (columns.get(c).width() > 0) {
                 col.setPreferredWidth(columns.get(c).width());
                 if (columns.get(c).kind() == Kind.ICON) col.setMaxWidth(columns.get(c).width());
             }
         }
+
+        for (TableColumn col : friendTableColumns) table.removeColumn(col);   // hidden until there's a friend
 
         // search box: keeps only rows whose name contains the typed text (any case)
         search.putClientProperty("JTextField.placeholderText", "Search...");
@@ -114,9 +154,8 @@ abstract class RunStatsPanel extends JPanel {
         add(top, BorderLayout.NORTH);
         add(new JScrollPane(table), BorderLayout.CENTER);
 
-        String saved = prefs.get(PREF_FOLDER, "");
-        folder = saved.isEmpty() ? RunHistory.defaultFolder() : Path.of(saved);
-
+        // the picked profiles changed, or one of them has a new run
+        Profiles.addListener(() -> { if (isShowing()) reload(); });
         // re-read when the tab is opened, so new runs show up without pressing Refresh
         addHierarchyListener(e -> {
             if ((e.getChangeFlags() & java.awt.event.HierarchyEvent.SHOWING_CHANGED) != 0 && isShowing()) reload();
@@ -160,7 +199,7 @@ abstract class RunStatsPanel extends JPanel {
             prefs.putBoolean(key, box.isSelected());
             rebuild();
         });
-        // tabs' own boxes go before the Refresh / History folder buttons
+        // tabs' own boxes go before the Refresh / Compare friend buttons
         int at = refresh == null ? -1 : java.util.Arrays.asList(filters.getComponents()).indexOf(refresh);
         filters.add(box, at < 0 ? filters.getComponentCount() : at);
         return box;
@@ -195,32 +234,68 @@ abstract class RunStatsPanel extends JPanel {
 
     // ---- loading -------------------------------------------------------------
 
-    private void pickFolder() {
-        JFileChooser fc = new JFileChooser(folder == null ? null : folder.toFile());
-        fc.setDialogTitle("Select the folder with your .run files (saves/history)");
+    // "Compare friend..." picks a folder with a friend's runs; pressing it again stops comparing.
+    private void toggleFriend() {
+        if (friend != null) {
+            friend = null;
+            friendFolder = null;
+            reload();
+            return;
+        }
+        JFileChooser fc = new JFileChooser();
+        fc.setDialogTitle("Select the folder with your friend's .run files");
         fc.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
         if (fc.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
-        folder = fc.getSelectedFile().toPath();
-        prefs.put(PREF_FOLDER, folder.toString());
+        Path picked = fc.getSelectedFile().toPath();
+        RunHistory.Friend found = RunHistory.loadFriend(picked, Profiles.accountIds());
+        if (found.runs().isEmpty()) {
+            JOptionPane.showMessageDialog(this, found.skipped() == 0 ? "No .run files were found in that folder."
+                    : "That folder only has co-op runs, and it isn't clear which player is your friend.\n"
+                    + "Ask them for their whole Steam id folder (the one with the long number) and pick that.",
+                    "Compare friend", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        friendFolder = picked;
+        friend = found;
         reload();
     }
 
+    private void showFriendColumns() {
+        boolean show = friend != null;
+        compare.setText(show ? "Stop comparing" : "Compare friend...");
+        compare.setToolTipText(show ? "Comparing with " + friendFolder
+                : "Pick a folder with a friend's .run files to see their stats next to yours");
+        if (show == friendShown) return;
+        friendShown = show;
+        for (TableColumn col : friendTableColumns) {
+            if (show) table.addColumn(col);
+            else table.removeColumn(col);
+        }
+        // don't stay sorted by a column that's now hidden
+        if (!show && sorter.getSortKeys().stream().anyMatch(k -> k.getColumn() >= ownColumns)) {
+            sorter.setSortKeys(List.of(new RowSorter.SortKey(defaultSort, SortOrder.DESCENDING)));
+        }
+    }
+
     private void reload() {
-        if (folder == null) folder = RunHistory.defaultFolder();
-        runs = RunHistory.load(folder);
+        showFriendColumns();
+        runs = new ArrayList<>();
+        for (Profiles.Profile p : Profiles.active()) runs.addAll(RunHistory.load(p.history()));
+        List<RunHistory.Run> everyone = new ArrayList<>(runs);
+        if (friend != null) everyone.addAll(friend.runs());
         String chosen = (String) character.getSelectedItem();
         TreeSet<String> names = new TreeSet<>();
-        for (RunHistory.Run r : runs) if (!r.character().isEmpty()) names.add(BattleView.pretty(r.character()));
+        for (RunHistory.Run r : everyone) if (!r.character().isEmpty()) names.add(BattleView.pretty(r.character()));
         loading = true;
         character.removeAllItems();
         character.addItem(ALL);
         for (String n : names) character.addItem(n);
         character.setSelectedItem(chosen != null && names.contains(chosen) ? chosen : ALL);
 
-        // only offer the player counts that appear in your runs
+        // only offer the player counts that appear in the runs
         String chosenPlayers = (String) playerCount.getSelectedItem();
         java.util.TreeSet<Integer> counts = new java.util.TreeSet<>();
-        for (RunHistory.Run r : runs) counts.add(r.players());
+        for (RunHistory.Run r : everyone) counts.add(r.players());
         playerCount.removeAllItems();
         playerCount.addItem(ANY_PLAYERS);
         for (int n : counts) playerCount.addItem(playersLabel(n));
@@ -231,36 +306,85 @@ abstract class RunStatsPanel extends JPanel {
     }
 
     private void rebuild() {
-        String filter = selectedCharacter();
-        int players = selectedPlayers();
-        List<RunHistory.Run> picked = new ArrayList<>();
-        int wins = 0;
-        for (RunHistory.Run r : runs) {
-            if (r.abandoned() || (filter != null && !filter.equals(r.character()))) continue;
-            if (players > 0 && r.players() != players) continue;
-            picked.add(r);
-            if (r.win()) wins++;
-        }
-        double base = rate(wins, picked.size());
+        List<RunHistory.Run> mine = filtered(runs);
+        List<RunHistory.Run> theirs = friend == null ? List.of() : filtered(friend.runs());
 
+        Map<Object, Object[]> friendRows = new LinkedHashMap<>();   // item id (first column) -> friend's row
+        for (Object[] row : rows(theirs, winRate(theirs))) friendRows.put(row[0], row);
         List<Object[]> rows = new ArrayList<>();
-        for (Object[] row : rows(picked, base)) {
-            if (enoughRuns.isSelected() && row[runsColumn()] instanceof Integer n && n < 3) continue;
-            rows.add(row);
-        }
+        for (Object[] row : rows(mine, winRate(mine))) addRow(rows, row, friendRows.remove(row[0]));
+        for (Object[] row : friendRows.values()) addRow(rows, null, row);   // only your friend has had these
         model.setRows(rows);
 
+        String filter = selectedCharacter();
+        int players = selectedPlayers();
         String who = (filter == null ? "" : " with " + character.getSelectedItem())
                 + (players == 0 ? "" : " (" + playersLabel(players).toLowerCase() + ")");
-        if (folder == null) {
-            summaryText = "No run history found. Use \"History folder...\" to pick the folder with your .run files.";
-        } else if (picked.isEmpty()) {
-            summaryText = "No finished runs" + who + " in " + folder;
+        String from = Profiles.describe();
+        if (from.isEmpty()) {
+            summaryText = "No profiles with data are selected. Choose them with the Profiles button above.";
+        } else if (mine.isEmpty()) {
+            summaryText = "No finished runs" + who + " in " + from;
         } else {
-            summaryText = picked.size() + (picked.size() == 1 ? " run  -  " : " runs  -  ") + wins + (wins == 1 ? " win  -  " : " wins  -  ") + Math.round(base * 100) + "% overall"
-                    + who + "  -  {shown} shown. Hover a name for details.";
+            summaryText = totals(mine) + who + "  -  " + from + "  -  {shown} shown. Hover a name for details.";
+        }
+        if (friend != null) {
+            summaryText += "   |   Friend: " + (theirs.isEmpty() ? "no finished runs" + who : totals(theirs))
+                    + (friend.skipped() == 0 ? "" : " (" + friend.skipped()
+                    + " co-op runs left out: can't tell which player is your friend)");
         }
         showSummary();
+    }
+
+    // Finished runs that match the character and player count filters.
+    private List<RunHistory.Run> filtered(List<RunHistory.Run> from) {
+        String filter = selectedCharacter();
+        int players = selectedPlayers();
+        List<RunHistory.Run> out = new ArrayList<>();
+        for (RunHistory.Run r : from) {
+            if (r.abandoned() || (filter != null && !filter.equals(r.character()))) continue;
+            if (players > 0 && r.players() != players) continue;
+            out.add(r);
+        }
+        return out;
+    }
+
+    private static int wins(List<RunHistory.Run> runs) {
+        return (int) runs.stream().filter(RunHistory.Run::win).count();
+    }
+
+    private static double winRate(List<RunHistory.Run> runs) {
+        return rate(wins(runs), runs.size());
+    }
+
+    // "40 runs  -  10 wins  -  25% overall"
+    private static String totals(List<RunHistory.Run> runs) {
+        int n = runs.size(), wins = wins(runs);
+        return n + (n == 1 ? " run  -  " : " runs  -  ") + wins + (wins == 1 ? " win  -  " : " wins  -  ")
+                + Math.round(winRate(runs) * 100) + "% overall";
+    }
+
+    // Adds one table row: your columns followed by the friend columns. Either side can be null, not both.
+    // "At least 3 runs" keeps the row if either of you has 3 runs.
+    private void addRow(List<Object[]> rows, Object[] mine, Object[] theirs) {
+        if (mine == null) {
+            mine = new Object[ownColumns];
+            for (int c = 0; c < ownColumns; c++) {
+                Kind kind = columns.get(c).kind();
+                mine[c] = kind == Kind.ICON || kind == Kind.TEXT ? theirs[c] : none(kind);
+            }
+        }
+        Object[] row = Arrays.copyOf(mine, columns.size());
+        int at = ownColumns;
+        for (int c : friendSources) row[at++] = theirs == null ? none(columns.get(c).kind()) : theirs[c];
+        row[at] = theirs == null ? Double.NaN : (Double) mine[winColumn] - (Double) theirs[winColumn];
+
+        int most = Math.max((Integer) mine[runsColumn()], theirs == null ? 0 : (Integer) theirs[runsColumn()]);
+        if (!enoughRuns.isSelected() || most >= 3) rows.add(row);
+    }
+
+    private static Object none(Kind kind) {
+        return kind == Kind.COUNT ? (Object) 0 : (Object) Double.NaN;
     }
 
     // ---- table ---------------------------------------------------------------

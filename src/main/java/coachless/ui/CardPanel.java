@@ -1,7 +1,6 @@
 package coachless.ui;
  
 import coachless.data.CardCatalog;
-import coachless.data.SaveFileManager;
 import coachless.data.SaveQueries;
  
 import java.util.ArrayList;
@@ -14,9 +13,8 @@ public class CardPanel extends TablePanel {
     // Position of the "Category" column below. It's kept in the data but not shown on screen.
     private static final int CATEGORY_COLUMN = 7;
 
-    public CardPanel(SaveFileManager saves) {
-        super(saves,
-            "Cards",
+    public CardPanel() {
+        super("Cards",
             "Pick rate = picked / times offered. Win rate = share of runs won with the card in your deck.",
             false,
             1,

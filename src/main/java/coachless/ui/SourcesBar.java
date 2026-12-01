@@ -34,10 +34,16 @@ public class SourcesBar extends JPanel {
         setBorder(BorderFactory.createEmptyBorder(10, 16, 10, 16));
 
         JButton addBtn = new JButton("Add folder...");
+        addBtn.setToolTipText("Where Live Run and Map look for your current run. Stats use the Profiles button.");
         addBtn.addActionListener(e -> chooseFolders());
         chips.setOpaque(false);
 
-        add(addBtn, BorderLayout.WEST);
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        buttons.setOpaque(false);
+        buttons.add(new ProfilePicker());
+        buttons.add(addBtn);
+
+        add(buttons, BorderLayout.WEST);
         add(chips, BorderLayout.CENTER);
 
         saves.addListener(this::rebuild);
@@ -47,7 +53,7 @@ public class SourcesBar extends JPanel {
     private void rebuild() {
         chips.removeAll();
         if (saves.folders().isEmpty()) {
-            JLabel hint = new JLabel("Add the folder that holds your save files (we find the files inside). You can also drag a folder onto this window.");
+            JLabel hint = new JLabel("For Live Run and Map, add the folder that holds your save files, or drag it onto this window.");
             hint.setForeground(UIManager.getColor("Label.disabledForeground"));
             chips.add(hint);
         }

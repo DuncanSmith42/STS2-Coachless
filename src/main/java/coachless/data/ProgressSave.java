@@ -23,14 +23,18 @@ public final class ProgressSave {
 
     public final Map<String, long[]> cards;
 
+    public final Map<String, long[]> characters;   // character id -> {wins, losses}
+
     private ProgressSave(long wins, long losses, long playtimeSeconds, long bestWinStreak, 
-        Map<String, Map<String, long[]>> encounters, Map<String, long[]> cards) {
+        Map<String, Map<String, long[]>> encounters, Map<String, long[]> cards,
+        Map<String, long[]> characters) {
         this.wins = wins;
         this.losses = losses;
         this.playtimeSeconds = playtimeSeconds;
         this.bestWinStreak = bestWinStreak;
         this.encounters = encounters;
         this.cards = cards;
+        this.characters = characters;
     }
 
     public long runs() { return wins + losses; }
@@ -42,8 +46,12 @@ public final class ProgressSave {
         }
 
         long wins = 0, losses = 0, bestStreak = 0;
+        Map<String, long[]> characters = new LinkedHashMap<>();
         for (Object o : Json.list(root.get("character_stats"))) {
             Map<String, Object> c = Json.map(o);
+            characters.put(Json.str(c, "id", ""), new long[]{
+                    (long) Json.num(c, "total_wins", 0),
+                    (long) Json.num(c, "total_losses", 0)});
             if (!isPlayableCharacter(Json.str(c, "id", ""))) continue;
             wins += (long) Json.num(c, "total_wins", 0);
             losses += (long) Json.num(c, "total_losses", 0);
@@ -73,7 +81,8 @@ public final class ProgressSave {
                     (long) Json.num(c, "times_lost", 0)});
         }
 
-        return new ProgressSave(wins, losses, (long) Json.num(root, "total_playtime", 0), bestStreak, encounters, cards);
+        return new ProgressSave(wins, losses, (long) Json.num(root, "total_playtime", 0), bestStreak, encounters, cards,
+            characters);
     }
 
     // The five real characters

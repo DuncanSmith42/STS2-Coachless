@@ -1,12 +1,16 @@
 package coachless.data;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 // Your finished runs, read from the game's run history (.run files, one per run).
@@ -19,6 +23,9 @@ public final class RunHistory {
 
     public record Run(Path file, boolean win, boolean abandoned, String character, List<String> relics,
         List<String> deck, List<CardChoice> cardChoices, int ascension, long startTime,int players) { }
+
+    // A friend's runs. skipped: co-op runs left out because we can't tell which player is the friend.
+    public record Friend(List<Run> runs, int skipped) { }
 
     private record Cached(long modified, Run run) { }
 
@@ -41,28 +48,67 @@ public final class RunHistory {
                 }
                 if (c.run() != null) runs.add(c.run());
             }
-        } catch (IOException e) {
+        } catch (IOException | UncheckedIOException e) {
             // folder went away while reading: return what we have
         }
         return runs;
     }
 
-    // The history folder of the profile you play on: next to the newest progress.save, or any folder
-    // with .run files under the game's user-data folder. Null if none is found.
-    public static Path defaultFolder() {
-        Path base = CombatWatcher.defaultFile().getParent();
-        if (base == null || !Files.isDirectory(base)) return null;
-        Path newestRun = null;
-        long newest = Long.MIN_VALUE;
-        try (Stream<Path> files = Files.walk(base, 7)) {
-            for (Path p : (Iterable<Path>) files.filter(f -> f.getFileName().toString().endsWith(".run"))::iterator) {
-                long m = Files.getLastModifiedTime(p).toMillis();
-                if (m > newest) { newest = m; newestRun = p; }
+    // The runs in a folder a friend gave you (their history folder, or any folder above it).
+    // Which player is the friend in co-op runs: the Steam id in the path if there is one, else the only player
+    // who is in every other co-op run. It's never you (myIds). If it isn't clear, co-op runs are skipped,
+    // because guessing could show your own runs as theirs. Exact copies of a run count once.
+    public static Friend loadFriend(Path folder, Set<String> myIds) {
+        Map<Map<String, Object>, Path> files = new LinkedHashMap<>();   // contents -> file, so copies match
+        try (Stream<Path> walk = Files.walk(folder, 7)) {
+            for (Path f : (Iterable<Path>) walk.limit(20000).filter(p -> p.toString().endsWith(".run"))::iterator) {
+                try {
+                    // of two copies, keep one that has the friend's Steam id in its path
+                    files.merge(Json.map(Json.parse(Files.readString(f))), f,
+                            (a, b) -> friendId(a, myIds) != null ? a : b);
+                } catch (Exception e) {
+                    // not a run file: skip it
+                }
             }
-        } catch (IOException e) {
-            return null;
+        } catch (IOException | UncheckedIOException e) {
+            // part of the folder can't be read: use what we have
         }
-        return newestRun == null ? null : newestRun.getParent();
+
+        Set<Object> inEveryRun = null;
+        for (Map.Entry<Map<String, Object>, Path> e : files.entrySet()) {
+            List<Object> players = Json.list(e.getKey().get("players"));
+            if (players.size() < 2 || friendId(e.getValue(), myIds) != null) continue;
+            Set<Object> ids = new HashSet<>();
+            for (Object p : players) ids.add(Json.map(p).get("id"));
+            if (inEveryRun == null) inEveryRun = ids;
+            else inEveryRun.retainAll(ids);
+        }
+        if (inEveryRun != null) {
+            inEveryRun.removeIf(id -> myIds.stream().anyMatch(me -> me.matches("\\d+") && sameId(me, id)));
+        }
+        Object owner = inEveryRun != null && inEveryRun.size() == 1 ? inEveryRun.iterator().next() : null;
+
+        List<Run> runs = new ArrayList<>();
+        int skipped = 0;
+        for (Map.Entry<Map<String, Object>, Path> e : files.entrySet()) {
+            List<Object> players = Json.list(e.getKey().get("players"));
+            String pathId = friendId(e.getValue(), myIds);
+            Map<String, Object> player = players.size() == 1 ? Json.map(players.get(0)) : null;
+            if (players.size() > 1) {
+                for (Object o : players) {
+                    Map<String, Object> p = Json.map(o);
+                    if (pathId != null ? sameId(pathId, p.get("id")) : sameValue(owner, p.get("id"))) player = p;
+                }
+                if (player == null) skipped++;
+            }
+            if (player == null) continue;
+            try {
+                runs.add(toRun(e.getValue(), e.getKey(), player));
+            } catch (RuntimeException notARun) {
+                // unexpected contents: skip it
+            }
+        }
+        return new Friend(runs, skipped);
     }
 
     private static Run read(Path file, String me) {
@@ -75,34 +121,52 @@ public final class RunHistory {
                 Map<String, Object> p = Json.map(o);
                 if (me != null && sameId(me, p.get("id"))) player = p;
             }
-            List<String> relics = ids(player.get("relics"));
-            List<String> deck = ids(player.get("deck"));
+            return toRun(file, root, player);
+        } catch (Exception e) {
+            return null;   // not a run file, or half-written
+        }
+    }
 
-            // card rewards: map_point_history is a list per act of floors, each floor has one entry per player
-            Object myId = player.get("id");
-            List<CardChoice> choices = new ArrayList<>();
-            for (Object act : Json.list(root.get("map_point_history"))) {
-                for (Object floor : Json.list(act)) {
-                    if (isShop(Json.map(floor))) continue;   // shop cards are for sale, not a "pick 1" reward
-                    for (Object st : Json.list(Json.map(floor).get("player_stats"))) {
-                        Map<String, Object> stats = Json.map(st);
-                        if (players.size() > 1 && !sameValue(myId, stats.get("player_id"))) continue;
-                        for (Object c : Json.list(stats.get("card_choices"))) {
-                            Map<String, Object> choice = Json.map(c);
-                            String id = Json.str(Json.map(choice.get("card")), "id", "");
-                            if (!id.isEmpty()) {
-                                choices.add(new CardChoice(GameData.bareId(id), Boolean.TRUE.equals(choice.get("was_picked"))));
-                            }
+    // The run from this player's point of view.
+    private static Run toRun(Path file, Map<String, Object> root, Map<String, Object> player) {
+        List<Object> players = Json.list(root.get("players"));
+        List<String> relics = ids(player.get("relics"));
+        List<String> deck = ids(player.get("deck"));
+
+        // card rewards: map_point_history is a list per act of floors, each floor has one entry per player
+        Object myId = player.get("id");
+        List<CardChoice> choices = new ArrayList<>();
+        for (Object act : Json.list(root.get("map_point_history"))) {
+            for (Object floor : Json.list(act)) {
+                if (isShop(Json.map(floor))) continue;   // shop cards are for sale, not a "pick 1" reward
+                for (Object st : Json.list(Json.map(floor).get("player_stats"))) {
+                    Map<String, Object> stats = Json.map(st);
+                    if (players.size() > 1 && !sameValue(myId, stats.get("player_id"))) continue;
+                    for (Object c : Json.list(stats.get("card_choices"))) {
+                        Map<String, Object> choice = Json.map(c);
+                        String id = Json.str(Json.map(choice.get("card")), "id", "");
+                        if (!id.isEmpty()) {
+                            choices.add(new CardChoice(GameData.bareId(id), Boolean.TRUE.equals(choice.get("was_picked"))));
                         }
                     }
                 }
             }
-            return new Run(file, Boolean.TRUE.equals(root.get("win")), Boolean.TRUE.equals(root.get("was_abandoned")),
-                    GameData.bareId(Json.str(player, "character", "")), relics, deck, choices,
-                    (int) Json.num(root, "ascension", 0), (long) Json.num(root, "start_time", 0), players.size());
-        } catch (Exception e) {
-            return null;   // not a run file, or half-written
         }
+        return new Run(file, Boolean.TRUE.equals(root.get("win")), Boolean.TRUE.equals(root.get("was_abandoned")),
+                GameData.bareId(Json.str(player, "character", "")), relics, deck, choices,
+                (int) Json.num(root, "ascension", 0), (long) Json.num(root, "start_time", 0), players.size());
+    }
+
+    // The Steam id in a friend's path, or null. Any folder named like a Steam id counts (17 digits starting with
+    // 7656119), it doesn't have to be inside "steam". Your own ids are ignored, and the folder closest to the
+    // file wins, so a friend's folder can even be inside yours.
+    private static String friendId(Path file, Set<String> myIds) {
+        Path p = file.toAbsolutePath();
+        for (int i = p.getNameCount() - 2; i >= 0; i--) {
+            String name = p.getName(i).toString();
+            if (name.matches("7656119\\d{10}") && !myIds.contains(name)) return name;
+        }
+        return null;
     }
 
     // ".../steam/76561199013271016/profile1/..." -> "76561199013271016"

@@ -85,8 +85,6 @@ public final class SaveFileManager {
         return out;
     }
 
-    public List<ProgressSave> validSaves() { return valid(ProgressSave.class); }
-
     public void addListener(Runnable r) { listeners.add(r); }
 
     public void addFolder(Path path) {

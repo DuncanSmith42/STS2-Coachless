@@ -95,6 +95,8 @@ public class BattleView extends JPanel {
         // playerBox is not added here: LivePanel puts it under the player it belongs to (see playerPanel())
 
         watcher.addListener(this::refresh);
+        // the win rates under card rewards follow the Profiles menu
+        coachless.data.Profiles.addListener(() -> { if (watcher.current() == null) refresh(); });
         refresh();
     }
 
@@ -853,7 +855,7 @@ public class BattleView extends JPanel {
             col.add(gap(4));
         }
 
-        // The card, with your win rate in runs that had it underneath (from progress.save).
+        // The card, with your win rate in runs that had it underneath (progress.save of the picked profiles).
         // Green = better than your usual win rate with this character, red = worse.
         private JComponent cardWithStats(CombatState.Card c) {
             JPanel col = column();
@@ -882,7 +884,8 @@ public class BattleView extends JPanel {
             l.setToolTipText("<html>Runs that had " + GameText.esc(c.name()) + ": " + (st == null ? 0 : st.won()) + " won, "
                     + (st == null ? 0 : st.lost()) + " lost"
                     + (Double.isNaN(base) ? "" : "<br>Your overall win rate with " + pretty(GameData.bareId(character))
-                    + ": " + percent(base)) + "<br>From your progress.save</html>");
+                    + ": " + percent(base)) + "<br>From progress.save: "
+                    + GameText.esc(coachless.data.Profiles.describe()) + "</html>");
             col.add(l);
             return col;
         }

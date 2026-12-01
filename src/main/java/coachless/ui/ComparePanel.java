@@ -49,7 +49,7 @@ public class ComparePanel extends JPanel {
         Map<String, Double> theirs = global.load();
  
         if (mine.isEmpty()) {
-            JLabel empty = new JLabel("No data yet. Add your progress.save file above.");
+            JLabel empty = new JLabel("No data yet. Choose your profiles with the Profiles button above.");
             empty.setForeground(UIManager.getColor("Label.disabledForeground"));
             body.add(empty, BorderLayout.NORTH);
         } else {

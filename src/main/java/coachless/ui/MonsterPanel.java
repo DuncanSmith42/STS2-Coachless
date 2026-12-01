@@ -1,15 +1,13 @@
 package coachless.ui;
 
-import coachless.data.SaveFileManager;
 import coachless.data.SaveQueries;
 
 import java.util.ArrayList;
 import java.util.List;
 
 public class MonsterPanel extends TablePanel {
-    public MonsterPanel(SaveFileManager saves) {
-        super(saves,
-            "Monster deaths",
+    public MonsterPanel() {
+        super("Monster deaths",
             "How many runs ended in each fight. Death rate = deaths / times you fought it.",
             true,
             1,

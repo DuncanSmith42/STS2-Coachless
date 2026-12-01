@@ -7,6 +7,7 @@ import java.io.InputStream;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.WeakHashMap;
 
 final class MapArt {
     private MapArt() {}
@@ -25,7 +26,8 @@ final class MapArt {
     private static final List<String> DIRS = List.of("/images/map_nodes/");
 
     private static final Map<String, BufferedImage> RAW = new HashMap<>();
-    private static final Map<String, BufferedImage> SCALED = new HashMap<>();
+    // picture -> its scaled copies, limited the same way as in GameImages
+    private static final Map<BufferedImage, Map<String, BufferedImage>> SCALED = new WeakHashMap<>();
     private static Color bgColor;
 
     static BufferedImage node(String type) {
@@ -82,8 +84,9 @@ final class MapArt {
 
     static BufferedImage fit(BufferedImage src, int size) {
         size = Math.max(1, size);
-        String key = System.identityHashCode(src) + ":" + size;
-        BufferedImage out = SCALED.get(key);
+        Map<String, BufferedImage> sizes = SCALED.computeIfAbsent(src, k -> GameImages.newSizes());
+        String key = String.valueOf(size);
+        BufferedImage out = sizes.get(key);
         if (out != null) return out;
         double s = Math.min((double) size / src.getWidth(), (double) size / src.getHeight());
         int w = Math.max(1, (int) Math.round(src.getWidth() * s));
@@ -93,7 +96,7 @@ final class MapArt {
             cur = resize(cur, cur.getWidth() / 2, cur.getHeight() / 2);
         }
         out = resize(cur, w, h);
-        SCALED.put(key, out);
+        sizes.put(key, out);
         return out;
     }
 

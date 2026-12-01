@@ -1,8 +1,8 @@
 package coachless.ui;
 
 import coachless.data.Names;
+import coachless.data.Profiles;
 import coachless.data.ProgressSave;
-import coachless.data.SaveFileManager;
  
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
@@ -18,7 +18,6 @@ import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 
 public class TablePanel extends JPanel {
-    private final SaveFileManager saves;
     private final DefaultTableModel model;
     private final BiFunction<List<ProgressSave>, String, List<Object[]>> rows;
     private final JComboBox<String> characterBox;
@@ -33,11 +32,10 @@ public class TablePanel extends JPanel {
     private int categoryColumn;
     private List<String> junkCategories;
 
-    protected TablePanel(SaveFileManager saves, String title, String subtitle, boolean characterFilter,
+    protected TablePanel(String title, String subtitle, boolean characterFilter,
         int sortColumn, String[] columns, Class<?>[] types, BiFunction<List<ProgressSave>, String, List<Object[]>> rows) {
         
         super(new BorderLayout(0, 12));
-        this.saves = saves;
         this.rows = rows;
         setBorder(BorderFactory.createEmptyBorder(24, 24, 24, 24));
  
@@ -109,7 +107,7 @@ public class TablePanel extends JPanel {
         add(top, BorderLayout.NORTH);
         add(new JScrollPane(table), BorderLayout.CENTER);
  
-        saves.addListener(this::refresh);
+        Profiles.addListener(this::refresh);
         refresh();
     }
  
@@ -118,7 +116,7 @@ public class TablePanel extends JPanel {
         if (characterBox != null && characterBox.getSelectedIndex() > 0) {
             character = ProgressSave.CharacterIDs.get(characterBox.getSelectedIndex() - 1);
         }
-        List<ProgressSave> valid = saves.validSaves();
+        List<ProgressSave> valid = Profiles.progressSaves();
         model.setRowCount(0);
         for (Object[] r : rows.apply(valid, character)) model.addRow(r);
         updateStatus();
@@ -176,8 +174,8 @@ public class TablePanel extends JPanel {
         int total = model.getRowCount();     // every row, including hidden ones
         int visible = table.getRowCount();   // only the rows on screen
 
-        if (saves.validSaves().isEmpty()) {
-            status.setText("No data yet. Add your progress.save file above.");
+        if (Profiles.progressSaves().isEmpty()) {
+            status.setText("No data yet. Choose your profiles with the Profiles button above.");
         } else if (visible == total) {
             status.setText(total + " rows");
         } else {
@@ -205,7 +203,7 @@ public class TablePanel extends JPanel {
 
     // puts "-" at the bottom.
     // flip it first, the two flips cancel out and the "-" rows stay last.
-    private static class MissingLastComparator implements Comparator<Double> {
+    static class MissingLastComparator implements Comparator<Double> {
         private final TableRowSorter<?> sorter;
         private final int column;
 

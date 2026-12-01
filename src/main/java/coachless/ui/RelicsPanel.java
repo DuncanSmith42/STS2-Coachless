@@ -3,14 +3,11 @@ package coachless.ui;
 import coachless.data.RelicCatalog;
 import coachless.data.RelicInfo;
 
-import javax.imageio.ImageIO;
 import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
-import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.prefs.Preferences;
@@ -44,7 +41,6 @@ public class RelicsPanel extends JPanel {
     private final JCheckBox combatOnly = new JCheckBox("Combat relics only", true);
     private final JPanel grid = new JPanel(new WrapLayout(FlowLayout.LEFT, 4, 4));
     private final JLabel detail = new JLabel(" ");
-    private final Map<String, BufferedImage> pictures = new HashMap<>();
     private final List<Tile> tiles = new ArrayList<>();
 
     private List<String> shownIds = null;
@@ -190,13 +186,7 @@ public class RelicsPanel extends JPanel {
 
     private BufferedImage picture(String path, int size) {
         if (path == null || path.isEmpty()) return null;
-        BufferedImage raw = pictures.computeIfAbsent(path, p -> {
-            try (InputStream in = RelicsPanel.class.getResourceAsStream(p)) {
-                return in == null ? null : ImageIO.read(in);
-            } catch (Exception e) {
-                return null;
-            }
-        });
+        BufferedImage raw = GameImages.load(path);
         return raw == null ? null : MapArt.fit(raw, size);
     }
 
