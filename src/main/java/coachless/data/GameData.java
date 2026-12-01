@@ -13,8 +13,31 @@ import java.util.Map;
 public final class GameData {
     private static final String DIR = "/descriptions/";
 
-    private static Map<String, Map<String, Object>> cards, monsters, powers, potions, afflictions;
-    private static Map<String, Map<String, Object>> cardsByName, monstersByName, powersByName;
+    // A keyword or game term ("EXHAUST", "Retain", "Channel", "Replay"...) from keywords.json, then
+    // glossary.json. Empty map if neither has it.
+    public static synchronized Map<String, Object> term(String idOrName) {
+        if (terms == null) {
+            terms = load("keywords.json");
+            load("glossary.json").forEach(terms::putIfAbsent);
+            termsByName = byName(terms);
+        }
+        Map<String, Object> hit = find(terms, termsByName, idOrName, idOrName, "");
+        // "Evoked" -> Evoke, "Channeled" -> Channel, "Channels" -> Channel
+        for (String end : new String[] { "d", "ed", "s" }) {
+            if (!hit.isEmpty() || idOrName == null || !idOrName.endsWith(end)) continue;
+            hit = find(terms, termsByName, null, idOrName.substring(0, idOrName.length() - end.length()), "");
+        }
+        return hit;
+    }
+
+    // Orbs by id ("DARK_ORB") or, failing that, by name ("Dark").
+    public static synchronized Map<String, Object> orb(String id, String name) {
+        if (orbs == null) { orbs = load("orbs.json"); orbsByName = byName(orbs); }
+        return find(orbs, orbsByName, id, name, "");
+    }
+    private static Map<String, Map<String, Object>> cards, monsters, powers, potions, afflictions, orbs;
+    private static Map<String, Map<String, Object>> cardsByName, monstersByName, powersByName, orbsByName;
+    private static Map<String, Map<String, Object>> terms, termsByName;
     private static java.util.Set<String> startingCards, startingRelics;
 
     private GameData() { }

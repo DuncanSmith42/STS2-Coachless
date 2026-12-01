@@ -192,12 +192,24 @@ public class BattleView extends JPanel {
         String charId = GameData.bareId(s.character);
         BufferedImage portrait = GameImages.get("characters", charId.toLowerCase(Locale.ROOT));
         JPanel col = column();
-        col.add(nameRow(new Portrait(portrait, pretty(charId), px(40), px(40)), pretty(charId), new EnergyBadge(s.energy)));
+        JPanel counters = new JPanel(new FlowLayout(FlowLayout.LEFT, px(3), 0));
+        counters.setOpaque(false);
+        counters.add(new EnergyBadge(s.energy));
+        if (CharacterExtras.showsStars(s)) counters.add(new CharacterExtras.StarBadge(Math.max(0, s.stars)));
+        col.add(nameRow(new Portrait(portrait, pretty(charId), px(40), px(40)), pretty(charId), counters));
         col.add(gap(4));
         col.add(new HpBar(s.hp, s.maxHp, s.block, px(150)));
+        if (CharacterExtras.showsOrbs(s)) {
+            col.add(gap(4));
+            col.add(CharacterExtras.orbRow(s, px(150)));
+        }
         if (!s.powers.isEmpty()) {
             col.add(gap(4));
             col.add(powerRow(s.powers, px(150)));
+        }
+        for (CombatState.Ally a : s.allies) {
+            col.add(gap(6));
+            col.add(allyView(a));
         }
 
         // right: this turn's numbers, the hand as small cards, then every pile as one line of names
@@ -212,13 +224,41 @@ public class BattleView extends JPanel {
             none.setForeground(muted());
             hand.add(none);
         }
-        for (CombatState.Card c : s.hand) hand.add(new CardTile(c, 1, true));
+        // number the cards in the order the recommended turn (Safe turn / Best block) plays them
+        int[] order = new int[s.hand.size()];
+        int step = 1;
+        for (coachless.data.TurnPlanner.Step st : plan.safe().steps()) {
+            if (st.handIndex() >= 0 && st.handIndex() < order.length) order[st.handIndex()] = step++;
+        }
+        for (int i = 0; i < s.hand.size(); i++) {
+            CardTile tile = new CardTile(s.hand.get(i), 1, true);
+            tile.setOrder(order[i]);
+            hand.add(tile);
+        }
         right.add(hand);
         right.add(gap(4));
         for (Pile p : new Pile[] { Pile.DRAW, Pile.DISCARD, Pile.EXHAUST }) right.add(pileRow(label(p), pile(s, p)));
 
         playerBox.add(col, BorderLayout.WEST);
         playerBox.add(right, BorderLayout.CENTER);
+    }
+
+    // An ally on your side (the Necrobinder's Osty): small picture, name, HP bar and powers.
+    private static JComponent allyView(CombatState.Ally a) {
+        JPanel col = column();
+        String bare = GameData.bareId(a.id()).toLowerCase(Locale.ROOT);
+        BufferedImage img = GameImages.get("monsters", GameData.imageName(GameData.monster(a.id(), a.name()), ""), bare);
+        String name = a.alive() ? a.name() : a.name() + " (down)";
+        JComponent row = nameRow(new Portrait(img, a.name(), px(28), px(28)), name, null);
+        if (!a.alive()) row.setToolTipText(a.name() + " is down and comes back when summoned again.");
+        col.add(row);
+        col.add(gap(2));
+        col.add(new HpBar(a.alive() ? a.hp() : 0, a.maxHp(), a.block(), px(150)));
+        if (!a.powers().isEmpty()) {
+            col.add(gap(2));
+            col.add(powerRow(a.powers(), px(150)));
+        }
+        return col;
     }
 
     // One row: Incoming, Block needed, Max block, Max damage, Safe turn. Hover any of them for the play order.
@@ -230,19 +270,26 @@ public class BattleView extends JPanel {
         row.add(statChip("Incoming", String.valueOf(r.incoming()), r.incoming() > 0 ? ATTACK : null,
                 "<b>Incoming damage: " + r.incoming() + "</b><br>All enemy attacks this turn"
                         + (s.block > 0 ? "<br>You already have " + s.block + " block" : "")));
+        String ally = s.allies.stream().filter(CombatState.Ally::alive).map(CombatState.Ally::name).findFirst().orElse(null);
         row.add(statChip("Block needed", String.valueOf(r.blockNeeded()), null,
                 "<b>Block needed: " + r.blockNeeded() + "</b><br>Incoming " + r.incoming() + " minus the "
-                        + s.block + " block you have"));
+                        + s.block + " block you have"
+                        + (ally == null ? "" : "<br>minus the " + r.allyShield() + " " + GameText.esc(ally)
+                        + " soaks up first (his HP + block)<br>" + (r.blockNeeded() + r.allyShield())
+                        + " block keeps " + GameText.esc(ally) + " from being hit too")));
         row.add(statChip("Max block", String.valueOf(r.maxBlock().block()), BLOCK_BLUE,
                 planTip("Max block: " + r.maxBlock().block(), r.maxBlock())));
 
         coachless.data.TurnPlanner.Plan safe = r.safe();
-        String safeText = r.safePossible()
-                ? safe.block() + " block + " + safe.damage() + " dmg"
-                : safe.block() + " block + " + safe.damage() + " dmg, take " + (r.blockNeeded() - safe.block());
+        int youTake = r.youTake(safe), allyTakes = r.allyTakes(safe);
+        String allyText = allyTakes > 0 ? ", " + ally + " takes " + allyTakes : "";
+        String killText = safe.kills().isEmpty() ? "" : ", kills " + safe.kills().size();
+        String randomText = safe.randomDamage() > 0 ? " + " + safe.randomDamage() + " random" : "";
+        String safeText = safe.block() + " block + " + safe.damage() + " dmg" + randomText + killText
+                + (r.safePossible() ? "" : ", take " + youTake) + allyText;
         row.add(statChip(r.safePossible() ? "Safe turn" : "Best block", safeText, r.safePossible() ? BUFF : DEBUFF,
                 planTip(r.safePossible() ? "Safe turn: take no damage, then deal the most damage"
-                        : "Most block you can get: you still take " + (r.blockNeeded() - safe.block()), safe)));
+                        : "Most block you can get: you still take " + youTake, safe)));
         return row;
     }
 
@@ -256,8 +303,18 @@ public class BattleView extends JPanel {
             List<String> parts = new ArrayList<>();
             if (st.damage() > 0) parts.add(st.damage() + " dmg" + (st.target() != null ? " to " + GameText.esc(st.target()) : ""));
             if (st.block() > 0) parts.add(st.block() + " block");
+            if (!st.note().isEmpty()) parts.add(GameText.esc(st.note()));
             if (!parts.isEmpty()) sb.append("  <span style='color:#9AA4B2'>").append(String.join(", ", parts)).append("</span>");
         }
+        sb.append("<br>Incoming after this: ").append(p.incoming());
+        if (p.randomDamage() > 0) {
+            sb.append("<br><span style='color:#FFB067'>").append(p.randomDamage())
+                    .append(" damage goes to random enemies: it's played early and not counted on for kills.")
+                    .append("<br>See where it lands, the plan updates after every card.</span>");
+        }
+        for (String k : p.kills()) sb.append("<br><span style='color:#7EE08A'>Kills ").append(GameText.esc(k)).append("</span>");
+        for (String d : p.doomed()) sb.append("<br><span style='color:#C79BFF'>Doom kills ").append(GameText.esc(d))
+                .append(" at the end of its turn (it still attacks)</span>");
         sb.append("<br><span style='color:#9AA4B2'>Card draw and special card effects aren't counted</span>");
         return sb.append("</html>").toString();
     }
@@ -1076,7 +1133,9 @@ public class BattleView extends JPanel {
                     BorderFactory.createEmptyBorder(px(1), px(5), px(1), px(5))));
             String desc = !c.description().isEmpty() ? c.description()
                     : Json.str(info, c.upgraded() ? "upgrade_description" : "description", "");
-            setToolTipText(GameText.tooltip(c.name(), type + (cost.isEmpty() ? "" : "  -  costs " + cost), desc));
+            String costs = CharacterExtras.costText(cost, CharacterExtras.starCost(c, info));
+            setToolTipText(GameText.tooltip(c.name(), type + (costs.isEmpty() ? "" : "  -  " + costs),
+                    CharacterExtras.withExtras(c, desc)));
         }
     }
 
@@ -1086,8 +1145,10 @@ public class BattleView extends JPanel {
         private final CombatState.Card card;
         private final int count;
         private final boolean dimIfUnplayable;
+        private int order;   // place in the recommended play order, 0 = not played
         private final BufferedImage art;
         private final String cost;
+        private final String starCost;   // Regent cards, "" otherwise
         private final String type;
 
         CardTile(CombatState.Card c, int count, boolean dimIfUnplayable) {
@@ -1100,12 +1161,20 @@ public class BattleView extends JPanel {
             type = !c.type().isEmpty() ? c.type() : Json.str(info, "type", "");
             boolean x = Boolean.TRUE.equals(info.get("is_x_cost"));
             cost = x ? "X" : c.cost();
+            starCost = CharacterExtras.starCost(c, info);
             setPreferredSize(new Dimension(W, H));
 
             String desc = !c.description().isEmpty() ? c.description()
                     : Json.str(info, c.upgraded() ? "upgrade_description" : "description", "");
-            String sub = type + (cost.isEmpty() ? "" : "  -  costs " + cost);
-            setToolTipText(GameText.tooltip(c.name(), sub, desc));
+            String costs = CharacterExtras.costText(cost, starCost);
+            String sub = type + (costs.isEmpty() ? "" : "  -  " + costs);
+            setToolTipText(GameText.tooltip(c.name(), sub, CharacterExtras.withExtras(c, desc)));
+        }
+
+        void setOrder(int order) {
+            this.order = order;
+            if (order > 0) setToolTipText(getToolTipText().replace("</div></html>",
+                    "<br><span style='color:#7EE08A'>Play #" + order + " this turn</span></div></html>"));
         }
 
         @Override protected void paintComponent(Graphics g0) {
@@ -1153,6 +1222,11 @@ public class BattleView extends JPanel {
                 g.setFont(getFont().deriveFont(Font.BOLD, pt(12f)));
                 drawCentered(g, cost, s / 2, s / 2);
             }
+            if (!starCost.isEmpty()) {
+                // under the energy cost, like in the game
+                int s = px(22);
+                CharacterExtras.paintStar(g, starCost, -px(1), cost.isEmpty() ? 0 : px(18), s, pt(10f));
+            }
             if (count > 1) {
                 String t = "x" + count;
                 g.setFont(getFont().deriveFont(Font.BOLD, pt(12f)));
@@ -1165,6 +1239,16 @@ public class BattleView extends JPanel {
             if (dimIfUnplayable && !card.playable()) {
                 g.setColor(new Color(0, 0, 0, 120));
                 g.fillRoundRect(1, 1, W - 2, H - 2, 14, 14);
+            }
+            if (card.plays() > 1) {
+                // purple "x2" at the bottom of the art: Replay (Glam...) plays the card again
+                String t = "x" + card.plays();
+                g.setFont(getFont().deriveFont(Font.BOLD, pt(10f)));
+                int tw = g.getFontMetrics().stringWidth(t) + px(8);
+                g.setColor(new Color(0x8E5BD6));
+                g.fillRoundRect(ax + px(2), ay + ah - px(16), tw, px(14), px(7), px(7));
+                g.setColor(Color.WHITE);
+                drawCentered(g, t, ax + px(2) + tw / 2, ay + ah - px(9));
             }
             g.dispose();
         }

@@ -1,5 +1,6 @@
 // Reads the current run/combat from the game and turns it into plain dictionaries/lists
 // that System.Text.Json can serialize.
+//
 // Fields the reference mod reads directly are accessed directly here. Fields that are less
 // certain (block, powers, text) are read by name through Reflect, so if a game update renames
 // one, that value becomes null instead of the whole mod failing to load.
@@ -90,7 +91,54 @@ internal static class CombatSnapshot
                 ["description"] = Reflect.Text(p, "DynamicDescription"),
             }).ToList(),
             ["potion_slots"] = player.PotionSlots.Count,
+            // Regent's stars, Defect's orbs and Necrobinder's Osty (only during a fight)
+            ["stars"] = combat == null ? null : Reflect.Int(combat, "Stars"),
+            ["orb_slots"] = Reflect.Int(Reflect.Value(combat, "OrbQueue"), "Capacity"),
+            ["orbs"] = Orbs(combat),
+            ["pets"] = Pets(player, combat),
         };
+    }
+
+    // Channeled orbs, first one = the next to be evoked. passive/evoke include Focus.
+    private static List<Dictionary<string, object?>> Orbs(PlayerCombatState? combat)
+    {
+        var result = new List<Dictionary<string, object?>>();
+        if (Reflect.Value(Reflect.Value(combat, "OrbQueue"), "Orbs") is not System.Collections.IEnumerable orbs) return result;
+        foreach (object? orb in orbs)
+        {
+            if (orb == null) continue;
+            result.Add(new Dictionary<string, object?>
+            {
+                ["id"] = Reflect.Id(orb),
+                ["name"] = Reflect.Text(orb, "Title"),
+                ["passive"] = Reflect.Value(orb, "PassiveVal"),
+                ["evoke"] = Reflect.Value(orb, "EvokeVal"),
+            });
+        }
+        return result;
+    }
+
+    // Allies on your side, like the Necrobinder's Osty.
+    private static List<Dictionary<string, object?>> Pets(Player player, PlayerCombatState? combat)
+    {
+        var creatures = new List<Creature>();
+        if (Reflect.Value(combat, "Pets") is System.Collections.IEnumerable pets)
+        {
+            foreach (object? p in pets) if (p is Creature c) creatures.Add(c);
+        }
+        // Osty can be missing from Pets while he's down, so add him from the player too
+        if (combat != null && Reflect.Value(player, "Osty") is Creature osty && !creatures.Contains(osty)) creatures.Add(osty);
+
+        return creatures.Select(c => new Dictionary<string, object?>
+        {
+            ["id"] = Reflect.Id(Reflect.Value(c, "Monster")),
+            ["name"] = c.Name,
+            ["hp"] = c.CurrentHp,
+            ["max_hp"] = c.MaxHp,
+            ["block"] = Reflect.Int(c, "Block"),
+            ["alive"] = c.IsAlive,
+            ["powers"] = Powers(c),
+        }).ToList();
     }
 
     internal static Dictionary<string, object?> CardInfo(CardModel card, bool inHand)
@@ -105,7 +153,42 @@ internal static class CombatSnapshot
             ["description"] = Reflect.FillVars(Reflect.Text(card, "DynamicDescription") ?? Reflect.Text(card, "Description"), card),
         };
         if (inHand) info["playable"] = SafeCanPlay(card);
+        // Regent cards that cost stars: a number, or "X" for cards like Stardust
+        if (card.HasStarCostX) info["star_cost"] = "X";
+        else if (card.CanonicalStarCost >= 0) info["star_cost"] = SafeStarCost(card);
+        // Replay (Glam and other enchantments, or "replay this turn" effects), keywords, enchantment, affliction
+        int replay = SafeReplay(card);
+        if (replay > 0) info["replay"] = replay;
+        List<string> keywords = Keywords(card);
+        if (keywords.Count > 0) info["keywords"] = keywords;
+        if (ModelInfo(card.Enchantment) is { } enchantment) info["enchantment"] = enchantment;
+        if (ModelInfo(card.Affliction) is { } affliction) info["affliction"] = affliction;
         return info;
+    }
+
+    private static int SafeReplay(CardModel card)
+    {
+        try { return card.GetEnchantedReplayCount() + card.ExtraReplayThisTurn; }
+        catch (Exception) { return Reflect.Int(card, "BaseReplayCount") ?? 0; }
+    }
+
+    private static List<string> Keywords(CardModel card)
+    {
+        try { return card.Keywords.Select(k => k.ToString()).ToList(); }
+        catch (Exception) { return new List<string>(); }
+    }
+
+    // An enchantment (Glam...) or affliction on a card: id, name, amount and its text
+    private static Dictionary<string, object?>? ModelInfo(object? model)
+    {
+        if (model == null) return null;
+        return new Dictionary<string, object?>
+        {
+            ["id"] = Reflect.Id(model),
+            ["name"] = Reflect.Text(model, "Title"),
+            ["amount"] = Reflect.Int(model, "Amount"),
+            ["description"] = Reflect.FillVars(Reflect.Text(model, "DynamicDescription") ?? Reflect.Text(model, "Description"), model),
+        };
     }
 
     private static Dictionary<string, object?> EnemyInfo(Creature enemy, Player player)
@@ -172,6 +255,12 @@ internal static class CombatSnapshot
     {
         try { return card.EnergyCost.GetResolved(); }
         catch (Exception) { return null; }
+    }
+
+    private static int? SafeStarCost(CardModel card)
+    {
+        try { return card.GetStarCostWithModifiers(); }
+        catch (Exception) { return card.CurrentStarCost; }
     }
 
     private static bool? SafeCanPlay(CardModel card)

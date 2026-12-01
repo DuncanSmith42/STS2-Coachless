@@ -3,7 +3,7 @@
     "name": "STS Coachless Live",
     "author": "DracoG44",
     "description": "Read-only: writes the live combat state to coachless_live.json for the STS Coachless app.",
-    "version": "0.3.0",
+    "version": "0.5.0",
     "has_pck": false,
     "has_dll": true,
     "dependencies": [],
