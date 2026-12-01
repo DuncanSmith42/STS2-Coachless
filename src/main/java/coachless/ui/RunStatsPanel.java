@@ -60,6 +60,19 @@ abstract class RunStatsPanel extends JPanel {
     private boolean friendShown;
     private boolean loading;
 
+    // Icons are loaded on a background thread so scrolling never waits on a picture. Until one is ready
+    // its cell is just blank; the table repaints when it arrives. Optional.empty() = no picture.
+    private static final java.util.concurrent.ExecutorService ICON_LOADER =
+        java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "stats-icon-loader");
+            t.setDaemon(true);
+            t.setPriority(Thread.MIN_PRIORITY);
+            return t;
+        });
+    private final Map<String, java.util.Optional<ImageIcon>> icons = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Set<String> iconsLoading = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final Timer repaintSoon = new Timer(60, e -> repaintTable());
+
     protected RunStatsPanel(String title, List<Column> columns, int sortColumn) {
         super(new BorderLayout(0, 8));
         ownColumns = columns.size();
@@ -389,6 +402,31 @@ abstract class RunStatsPanel extends JPanel {
 
     // ---- table ---------------------------------------------------------------
 
+    // The icon if it's loaded; otherwise starts loading it and returns null for now.
+    private ImageIcon cachedIcon(String id) {
+        java.util.Optional<ImageIcon> hit = icons.get(id);
+        if (hit != null) return hit.orElse(null);
+        if (iconsLoading.add(id)) {
+            ICON_LOADER.submit(() -> {
+                ImageIcon icon = null;
+                try {
+                    icon = icon(id);
+                } catch (Exception ignored) {
+                    // no picture
+                }
+                icons.put(id, java.util.Optional.ofNullable(icon));
+                iconsLoading.remove(id);
+                SwingUtilities.invokeLater(repaintSoon::restart);   // one repaint for a batch of icons
+            });
+        }
+        return null;
+    }
+
+    private void repaintTable() {
+        repaintSoon.stop();
+        table.repaint();
+    }
+
     private class Model extends AbstractTableModel {
         List<Object[]> rows = new ArrayList<>();
 
@@ -429,7 +467,7 @@ abstract class RunStatsPanel extends JPanel {
                 default -> v == null ? "" : v.toString();
             };
             super.getTableCellRendererComponent(t, text, sel, focus, r, c);
-            setIcon(kind == Kind.ICON && v instanceof String id ? icon(id) : null);
+            setIcon(kind == Kind.ICON && v instanceof String id ? cachedIcon(id) : null);
             setHorizontalAlignment(kind == Kind.ICON ? CENTER : kind == Kind.TEXT ? LEFT : RIGHT);
             setFont(t.getFont().deriveFont(kind == Kind.PERCENT ? Font.BOLD : Font.PLAIN));
             if (!sel) {
