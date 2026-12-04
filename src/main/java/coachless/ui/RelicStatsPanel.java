@@ -5,12 +5,9 @@ import coachless.data.RelicCatalog;
 import coachless.data.RelicInfo;
 import coachless.data.RunHistory;
 
-import javax.imageio.ImageIO;
 import javax.swing.*;
 import java.awt.image.BufferedImage;
-import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,7 +19,6 @@ public class RelicStatsPanel extends RunStatsPanel {
     private static final int ICON = 28;
 
     private final JCheckBox hideStarters;
-    private final Map<String, ImageIcon> icons = new HashMap<>();
 
     public RelicStatsPanel() {
         super("Relic Win Rates", List.of(
@@ -73,15 +69,7 @@ public class RelicStatsPanel extends RunStatsPanel {
     }
 
     @Override protected ImageIcon icon(String id) {
-        return icons.computeIfAbsent(id, k -> {
-            String path = RelicCatalog.get(k).imageFor("");
-            if (path == null || path.isEmpty()) return null;
-            try (InputStream in = RelicStatsPanel.class.getResourceAsStream(path)) {
-                BufferedImage img = GameImages.fit(in == null ? null : ImageIO.read(in), ICON, ICON);
-                return img == null ? null : new ImageIcon(img);
-            } catch (Exception e) {
-                return null;
-            }
-        });
+        BufferedImage img = GameImages.thumbnail(RelicCatalog.get(id).imageFor(""), ICON, ICON);
+        return img == null ? null : new ImageIcon(img);
     }
 }

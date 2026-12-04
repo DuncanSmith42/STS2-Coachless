@@ -1,6 +1,9 @@
 package coachless.ui;
 
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReadParam;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.io.InputStream;
@@ -12,11 +15,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 
-/**
- * Loads PNGs from src/main/resources/images/<folder>/<name>.png and scales them nicely.
- * Recently used pictures are kept in memory up to a limit; older ones are dropped and read again when
- * needed. A missing picture just returns null (callers draw a fallback).
- */
+
+// Loads PNGs from src/main/resources/images/<folder>/<name>.png and scales them nicely.
+// Recently used pictures are kept in memory up to a limit; older ones are dropped and read again when
+// needed. A missing picture just returns null (callers draw a fallback).
+
 final class GameImages {
     private static final int MAX_SIDE = 512;                    // bigger pictures are shrunk when loaded
     private static final long MAX_BYTES = 64L * 1024 * 1024;    // total size of the pictures kept
@@ -31,7 +34,7 @@ final class GameImages {
 
     private GameImages() { }
 
-    /** The first of the given names that exists in /images/<folder>/, or null. */
+    // The first of the given names that exists in /images/<folder>/, or null.
     static synchronized BufferedImage get(String folder, String... names) {
         for (String n : names) {
             if (n == null || n.isEmpty()) continue;
@@ -42,7 +45,7 @@ final class GameImages {
         return null;
     }
 
-    /** The picture at this resource path ("/images/relics/anchor.png"), or null. */
+    // The picture at this resource path ("/images/relics/anchor.png"), or null.
     static synchronized BufferedImage load(String path) {
         BufferedImage img = originals.get(path);
         if (img != null || missing.contains(path)) return img;
@@ -73,7 +76,7 @@ final class GameImages {
         return 4L * img.getWidth() * img.getHeight();
     }
 
-    /** An empty map for one picture's scaled copies. It keeps only the most recently used sizes. */
+    // An empty map for one picture's scaled copies. It keeps only the most recently used sizes.
     static Map<String, BufferedImage> newSizes() {
         return new LinkedHashMap<>(16, 0.75f, true) {
             @Override protected boolean removeEldestEntry(Map.Entry<String, BufferedImage> eldest) {
@@ -82,7 +85,7 @@ final class GameImages {
         };
     }
 
-    /** The image shrunk (keeping its shape) to fit inside w x h. Never enlarged past 2x. */
+    // The image shrunk (keeping its shape) to fit inside w x h. Never enlarged past 2x.
     static synchronized BufferedImage fit(BufferedImage src, int w, int h) {
         if (src == null || w <= 0 || h <= 0) return null;
         return scaled.computeIfAbsent(src, k -> newSizes()).computeIfAbsent(w + "x" + h, k -> resize(src, w, h));
@@ -111,7 +114,71 @@ final class GameImages {
         return cur;
     }
 
-    /** Draws the image centred in the box (x, y, w, h). Returns false if there was no image. */
+        // ---- small icons for long lists (Cards / Relics tabs) ----------------------
+
+    private static final int MAX_THUMBS = 1500;   // 40x30 icons are ~5 KB each, so this is only a few MB
+    private static final Object THUMB_LOCK = new Object();
+    private static final Map<String, BufferedImage> thumbs = new LinkedHashMap<>(256, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, BufferedImage> eldest) {
+            return size() > MAX_THUMBS;
+        }
+    };
+
+    /** A small icon (fits in w x h) of the first of the names that exists in /images/<folder>/, or null. */
+    static BufferedImage thumbnail(String folder, int w, int h, String... names) {
+        for (String n : names) {
+            if (n == null || n.isEmpty()) continue;
+            BufferedImage img = thumbnail("/images/" + folder + "/" + n.toLowerCase(Locale.ROOT) + ".png", w, h);
+            if (img != null) return img;
+        }
+        return null;
+    }
+
+
+    // A small icon (fits in w x h) of the picture at this resource path, or null.
+    // Unlike load(), the full picture is never kept: the file is decoded at a reduced size (every 2nd / 4th...pixel) 
+    // and shrunk straight to the icon, so a 900 KB card picture costs a few KB once loaded.
+    // Safe to call from a background thread.
+    static BufferedImage thumbnail(String path, int w, int h) {
+        if (path == null || path.isEmpty() || w <= 0 || h <= 0) return null;
+        String key = path + "@" + w + "x" + h;
+        synchronized (THUMB_LOCK) {
+            BufferedImage hit = thumbs.get(key);
+            if (hit != null) return hit;
+        }
+        synchronized (GameImages.class) {
+            if (missing.contains(path)) return null;
+        }
+        BufferedImage small = null;
+        try (InputStream in = GameImages.class.getResourceAsStream(path);
+             ImageInputStream iis = in == null ? null : ImageIO.createImageInputStream(in)) {
+            Iterator<ImageReader> readers = iis == null ? null : ImageIO.getImageReaders(iis);
+            if (readers != null && readers.hasNext()) {
+                ImageReader reader = readers.next();
+                try {
+                    reader.setInput(iis, true, true);
+                    int sw = reader.getWidth(0), sh = reader.getHeight(0);
+                    // skip pixels while decoding, but keep at least 2x the icon size so it still looks smooth
+                    int step = Math.max(1, Math.min(sw / (w * 2), sh / (h * 2)));
+                    ImageReadParam param = reader.getDefaultReadParam();
+                    param.setSourceSubsampling(step, step, 0, 0);
+                    small = resize(reader.read(0, param), w, h);
+                } finally {
+                    reader.dispose();
+                }
+            }
+        } catch (Exception ignored) {
+            // unreadable file counts as missing
+        }
+        if (small == null) {
+            synchronized (GameImages.class) { missing.add(path); }
+            return null;
+        }
+        synchronized (THUMB_LOCK) { thumbs.put(key, small); }
+        return small;
+    }
+
+    // Draws the image centred in the box (x, y, w, h). Returns false if there was no image.
     static boolean draw(Graphics2D g, BufferedImage src, int x, int y, int w, int h) {
         BufferedImage img = fit(src, w, h);
         if (img == null) return false;

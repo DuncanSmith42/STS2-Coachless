@@ -7,7 +7,6 @@ import coachless.data.RunHistory;
 import javax.swing.*;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -25,7 +24,6 @@ public class CardStatsPanel extends RunStatsPanel {
 
     private final JCheckBox hideStarters;
     private final JCheckBox hideJunk;
-    private final Map<String, ImageIcon> icons = new HashMap<>();
 
     public CardStatsPanel() {
         super("Card Stats", List.of(
@@ -92,11 +90,9 @@ public class CardStatsPanel extends RunStatsPanel {
     }
 
     @Override protected ImageIcon icon(String id) {
-        return icons.computeIfAbsent(id, k -> {
-            Map<String, Object> info = GameData.card(k, null);
-            BufferedImage img = GameImages.fit(GameImages.get("cards", GameData.imageName(info, k),
-                    k.toLowerCase(Locale.ROOT)), ICON_W, ICON_H);
-            return img == null ? null : new ImageIcon(img);
-        });
+        Map<String, Object> info = GameData.card(id, null);
+        BufferedImage img = GameImages.thumbnail("cards", ICON_W, ICON_H, GameData.imageName(info, id),
+                id.toLowerCase(Locale.ROOT));
+        return img == null ? null : new ImageIcon(img);
     }
 }
