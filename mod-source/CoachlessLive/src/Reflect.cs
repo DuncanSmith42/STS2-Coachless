@@ -53,15 +53,16 @@ internal static class Reflect
     /// Card text comes back as a template like "Deal {Damage:diff()} damage." This fills each
     /// {Name...} from the model's DynamicVars. "{Cards:plural:card|cards}" picks the right word.
     /// Placeholders it can't resolve are left as they are.
+    /// preview: use the numbers shown on screen (with Strength and so on), else the ones before those effects.
     /// </summary>
-    public static string? FillVars(string? text, object? model)
+    public static string? FillVars(string? text, object? model, bool preview = true)
     {
         if (text == null || text.IndexOf('{') < 0) return text;
         object? vars = Value(model, "DynamicVars");
         if (vars == null) return text;
         return Placeholder.Replace(text, match =>
         {
-            decimal? value = VarValue(vars, match.Groups[1].Value);
+            decimal? value = VarValue(vars, match.Groups[1].Value, preview);
             if (value == null) return match.Value;
             string format = match.Groups[2].Value;
             if (format.StartsWith("plural:", StringComparison.Ordinal))
@@ -73,7 +74,20 @@ internal static class Reflect
         });
     }
 
-    private static decimal? VarValue(object vars, string key)
+    /// <summary>
+    /// A card number such as "Damage" with its upgrade and enchantment, but before Strength, Weak and so on.
+    /// Null if the card doesn't have that number.
+    /// </summary>
+    public static int? RawVar(object? model, string key)
+    {
+        object? vars = Value(model, "DynamicVars");
+        return vars == null ? null : (int?)VarValue(vars, key, preview: false);
+    }
+
+    private static readonly string[] ShownValues = { "PreviewValue", "IntValue", "BaseValue" };
+    private static readonly string[] RawValues = { "EnchantedValue", "BaseValue" };
+
+    private static decimal? VarValue(object vars, string key, bool preview)
     {
         object? variable;
         try
@@ -85,7 +99,7 @@ internal static class Reflect
             return null; // the card has no variable with that name
         }
         // PreviewValue (if the game has it) should include Strength/Dexterity etc.
-        foreach (string name in new[] { "PreviewValue", "IntValue", "BaseValue" })
+        foreach (string name in preview ? ShownValues : RawValues)
         {
             switch (Value(variable, name))
             {

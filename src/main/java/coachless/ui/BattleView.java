@@ -51,6 +51,16 @@ public class BattleView extends JPanel {
     // the move each enemy was doing the last time we looked, so its next move can be predicted from the pattern
     private record Seen(int round, String moveId) { }
     private final Map<Integer, Seen> lastMoves = new java.util.HashMap<>();
+    // Co-op: each teammate's side of the fight, by net id. The panels are kept and only refilled, so they stay
+    // where LivePanel put them.
+    private final Map<String, JPanel> teammateBoxes = new LinkedHashMap<>();
+    // Co-op numbers, worked out in the background. solo: each teammate's own numbers, by net id.
+    // team: one plan per enemy.
+    private record TeamNumbers(Map<String, coachless.data.TurnPlanner.Result> solo,
+                               List<coachless.data.TeamPlanner.Plan> team) { }
+    private CombatState teamFor;        // the snapshot teamNumbers is for (or is being worked out for)
+    private TeamNumbers teamNumbers;    // null while it's being worked out
+    private SwingWorker<TeamNumbers, Void> teamWorker;
     private static double scale = 1.0;   // 1 = normal size; LivePanel sets it from the window size
 
     public BattleView(CombatWatcher watcher, ModInstaller installer) {
@@ -107,6 +117,56 @@ public class BattleView extends JPanel {
     // Your side of the fight (picture, HP, energy, powers, hand and piles). LivePanel places it under your player.
     public JComponent playerPanel() { return playerBox; }
 
+    // One player's side of the fight. netId is "" in single player.
+    public record PlayerPanel(String netId, JComponent panel) { }
+
+    // Everyone's side of the fight, in the game's order. Empty when there's no fight.
+    public List<PlayerPanel> playerPanels() {
+        CombatState s = watcher.current();
+        if (s == null) return List.of();
+        if (!s.coop()) return List.of(new PlayerPanel("", playerBox));
+        List<PlayerPanel> panels = new ArrayList<>();
+        for (CombatState.Member p : s.players) {
+            panels.add(new PlayerPanel(p.netId(), p.me() ? playerBox : teammateBox(p.netId())));
+        }
+        return panels;
+    }
+
+    private JPanel teammateBox(String netId) {
+        return teammateBoxes.computeIfAbsent(netId, id -> new RoundPanel(new BorderLayout(12, 0)));
+    }
+
+    // Starts working out the co-op numbers for this snapshot, unless that's already done or in progress.
+    // It can take a moment, so it runs in the background and redraws when it's ready.
+    private void updateTeamNumbers(CombatState s) {
+        if (s == teamFor) return;
+        if (teamWorker != null) teamWorker.cancel(true);   // it was for an older snapshot
+        teamWorker = null;
+        teamNumbers = null;
+        teamFor = s;
+        if (s == null || !s.coop() || s.enemyTurn) return;
+        teamWorker = new SwingWorker<>() {
+            @Override protected TeamNumbers doInBackground() {
+                Map<String, coachless.data.TurnPlanner.Result> solo = new java.util.HashMap<>();
+                for (CombatState.Member p : s.players) {
+                    if (!p.me() && p.canPlay()) solo.put(p.netId(), coachless.data.TurnPlanner.plan(p.state()));
+                }
+                return new TeamNumbers(solo, coachless.data.TeamPlanner.plan(s));
+            }
+
+            @Override protected void done() {
+                if (isCancelled() || teamFor != s) return;   // a newer snapshot came in
+                try {
+                    teamNumbers = get();
+                } catch (Exception e) {
+                    return;   // leave the team numbers out
+                }
+                refresh();
+            }
+        };
+        teamWorker.execute();
+    }
+
     // Sizes everything by this factor (1 = normal). Returns true if it changed enough to redraw.
     public boolean setScale(double s) {
         if (Math.abs(s - scale) < 0.03) return false;
@@ -136,21 +196,31 @@ public class BattleView extends JPanel {
 
     private void refresh() {
         updateInstallRow();
-        playerBox.setBorder(BorderFactory.createEmptyBorder(px(8), px(10), px(8), px(10)));
         CombatState s = watcher.current();
         enemiesBox.removeAll();
-        playerBox.removeAll();
+        if (s != null && s.coop()) {
+            // forget players from an earlier run
+            teammateBoxes.keySet().removeIf(id -> s.players.stream().noneMatch(p -> p.netId().equals(id)));
+        }
+        List<JPanel> boxes = new ArrayList<>(teammateBoxes.values());
+        boxes.add(playerBox);
+        for (JPanel box : boxes) {
+            box.setBorder(BorderFactory.createEmptyBorder(px(8), px(10), px(8), px(10)));
+            box.removeAll();
+        }
+        updateTeamNumbers(s);
 
         boolean fight = s != null;
         CombatState rewards = fight ? null : watcher.rewardScreen();
-        if (rewards != null && !RewardsView.hasCards(rewards.rewards)) rewards = null;   // only card rewards are shown
+        List<RewardsView> rewardViews = rewards == null ? List.of() : rewardViews(rewards);
+        if (rewardViews.isEmpty()) rewards = null;   // only card rewards are shown
         emptyLabel.setVisible(!fight && rewards == null);
         enemiesBox.setVisible(fight || rewards != null);
         playerBox.setVisible(fight);
         if (rewards != null) {
             lastMoves.clear();
             turnLabel.setText("Rewards");
-            enemiesBox.add(new RewardsView(rewards.rewards, rewards.character));
+            for (RewardsView v : rewardViews) enemiesBox.add(v);
         } else if (!fight) {
             lastMoves.clear();
             turnLabel.setText(" ");
@@ -162,14 +232,83 @@ public class BattleView extends JPanel {
                 CombatState.Enemy e = s.enemies.get(i);
                 Map<String, Object> info = GameData.monster(e.id(), e.name());
                 Map<String, Object> current = trackMove(e, info, s);
-                enemiesBox.add(new EnemyView(e, info, current, s.powers, ascension >= 9, plan.maxDamageOn().get(i)));
+                enemiesBox.add(new EnemyView(e, info, current, s.powers, ascension >= 9, plan.maxDamageOn().get(i),
+                        teamChip(s, i)));
             }
-            buildPlayer(s, plan);
+            buildPlayer(playerBox, s, plan, me(s));
+            for (CombatState.Member p : s.players) {
+                if (p.me()) continue;
+                buildPlayer(teammateBox(p.netId()), p.state(),
+                        teamNumbers == null ? null : teamNumbers.solo().get(p.netId()), p);
+            }
         }
         revalidate();
         repaint();
-        playerBox.revalidate();
-        playerBox.repaint();
+        for (JPanel box : boxes) {
+            box.revalidate();
+            box.repaint();
+        }
+    }
+
+    // You in a co-op fight, null in single player
+    private static CombatState.Member me(CombatState s) {
+        return s.players.stream().filter(CombatState.Member::me).findFirst().orElse(null);
+    }
+
+    // Everyone's card rewards, yours first. In single player that's only yours, without a name.
+    private static List<RewardsView> rewardViews(CombatState s) {
+        List<RewardsView> views = new ArrayList<>();
+        if (RewardsView.hasCards(s.rewards)) {
+            views.add(new RewardsView(s.rewards, s.character, s.coop() ? "YOU" : null));
+        }
+        for (CombatState.Member p : s.players) {
+            if (p.me() || !RewardsView.hasCards(p.state().rewards)) continue;
+            views.add(new RewardsView(p.state().rewards, p.state().character, p.name() + "  (win rates are yours)"));
+        }
+        return views;
+    }
+
+    // Under "Max dmg" in co-op: the most the whole team can deal to this enemy. Null in single player and
+    // while the enemies are acting.
+    private JComponent teamChip(CombatState s, int enemy) {
+        if (!s.coop() || s.enemyTurn) return null;
+        JComponent chip;
+        if (teamNumbers == null || enemy >= teamNumbers.team().size()) {
+            chip = statChip("Team dmg", "...", null, "Working out what the whole team can do");
+        } else {
+            coachless.data.TeamPlanner.Plan p = teamNumbers.team().get(enemy);
+            chip = statChip("Team dmg", p.damage() + (p.lethal() ? "  LETHAL" : ""), p.lethal() ? BUFF : POWER,
+                    teamTip(s, s.enemies.get(enemy), p));
+        }
+        chip.setAlignmentX(LEFT_ALIGNMENT);
+        return chip;
+    }
+
+    // Who plays what, in order
+    private static String teamTip(CombatState s, CombatState.Enemy e, coachless.data.TeamPlanner.Plan p) {
+        StringBuilder sb = new StringBuilder("<b>Team damage to ").append(GameText.esc(e.name())).append(": ")
+                .append(p.damage()).append(p.lethal() ? " (kills it)"
+                        : " (it has " + (e.hp() + e.block()) + " HP + block)").append("</b>");
+        if (p.steps().isEmpty()) sb.append("<br><span style='color:#9AA4B2'>No cards to play</span>");
+        int i = 1;
+        for (coachless.data.TeamPlanner.Step st : p.steps()) {
+            sb.append("<br>").append(i++).append(". <span style='color:").append(st.me() ? "#7C9CFF" : "#F2C14E")
+                    .append("'>").append(st.me() ? "You" : GameText.esc(st.player())).append("</span>: ")
+                    .append(GameText.esc(st.card()));
+            List<String> parts = new ArrayList<>();
+            if (st.target() != null) parts.add("on " + GameText.esc(st.target()));
+            if (st.damage() > 0) parts.add(st.damage() + " dmg");
+            if (!st.note().isEmpty()) parts.add(GameText.esc(st.note()));
+            if (!parts.isEmpty()) sb.append("  <span style='color:#9AA4B2'>").append(String.join(", ", parts)).append("</span>");
+        }
+        for (CombatState.Member m : s.players) {
+            if (m.canPlay()) continue;
+            String why = !m.alive() ? "down" : m.endedTurn() ? "ended their turn" : "cards couldn't be read";
+            sb.append("<br><span style='color:#FFB067'>Not playing cards: ").append(m.me() ? "you" : GameText.esc(m.name()))
+                    .append(" (").append(why).append(")</span>");
+        }
+        return sb.append("<br><span style='color:#9AA4B2'>Best plan found, there may be a better one. Card draw,")
+                .append("<br>potions and special card effects aren't counted.</span>").toString();
     }
 
     private String emptyMessage() {
@@ -189,7 +328,10 @@ public class BattleView extends JPanel {
 
     // ================= player ==================================================
 
-    private void buildPlayer(CombatState s, coachless.data.TurnPlanner.Result plan) {
+    // Fills one player's panel. plan: null while it's being worked out or when they can't play.
+    // member: who it is in co-op, null in single player.
+    private void buildPlayer(JPanel box, CombatState s, coachless.data.TurnPlanner.Result plan,
+                             CombatState.Member member) {
         // left: small picture + name + energy, HP bar, powers
         String charId = GameData.bareId(s.character);
         BufferedImage portrait = GameImages.get("characters", charId.toLowerCase(Locale.ROOT));
@@ -198,7 +340,12 @@ public class BattleView extends JPanel {
         counters.setOpaque(false);
         counters.add(new EnergyBadge(s.energy));
         if (CharacterExtras.showsStars(s)) counters.add(new CharacterExtras.StarBadge(Math.max(0, s.stars)));
-        col.add(nameRow(new Portrait(portrait, pretty(charId), px(40), px(40)), pretty(charId), counters));
+        String title = member == null ? pretty(charId) : member.me() ? pretty(charId) + " (you)"
+                : member.name() + " (" + pretty(charId) + ")";
+        col.add(nameRow(new Portrait(portrait, pretty(charId), px(40), px(40)), title, counters));
+        if (member != null && !member.canPlay()) {
+            col.add(caption(!member.alive() ? "DOWN" : member.endedTurn() ? "ENDED TURN" : "CAN'T READ CARDS"));
+        }
         col.add(gap(4));
         col.add(new HpBar(s.hp, s.maxHp, s.block, px(150)));
         if (CharacterExtras.showsOrbs(s)) {
@@ -216,8 +363,10 @@ public class BattleView extends JPanel {
 
         // right: this turn's numbers, the hand as small cards, then every pile as one line of names
         JPanel right = column();
-        right.add(turnSummary(s, plan));
-        right.add(gap(4));
+        if (plan != null) {
+            right.add(turnSummary(s, plan));
+            right.add(gap(4));
+        }
         JPanel hand = new JPanel(new WrapLayout(FlowLayout.LEFT, 4, 0));
         hand.setOpaque(false);
         hand.setAlignmentX(LEFT_ALIGNMENT);
@@ -229,7 +378,8 @@ public class BattleView extends JPanel {
         // number the cards in the order the recommended turn (Safe turn / Best block) plays them
         int[] order = new int[s.hand.size()];
         int step = 1;
-        for (coachless.data.TurnPlanner.Step st : plan.safe().steps()) {
+        for (coachless.data.TurnPlanner.Step st : plan == null ? List.<coachless.data.TurnPlanner.Step>of()
+                : plan.safe().steps()) {
             if (st.handIndex() >= 0 && st.handIndex() < order.length) order[st.handIndex()] = step++;
         }
         for (int i = 0; i < s.hand.size(); i++) {
@@ -241,8 +391,8 @@ public class BattleView extends JPanel {
         right.add(gap(4));
         for (Pile p : new Pile[] { Pile.DRAW, Pile.DISCARD, Pile.EXHAUST }) right.add(pileRow(label(p), pile(s, p)));
 
-        playerBox.add(col, BorderLayout.WEST);
-        playerBox.add(right, BorderLayout.CENTER);
+        box.add(col, BorderLayout.WEST);
+        box.add(right, BorderLayout.CENTER);
     }
 
     // An ally on your side (the Necrobinder's Osty): small picture, name, HP bar and powers.
@@ -410,7 +560,8 @@ public class BattleView extends JPanel {
     // One enemy: picture/HP/powers on the left, intent and move pattern on the right.
     private static class EnemyView extends RoundPanel {
         EnemyView(CombatState.Enemy e, Map<String, Object> info, Map<String, Object> current,
-                  List<CombatState.Power> playerPowers, boolean ascDamage, coachless.data.TurnPlanner.Plan maxDamage) {
+                  List<CombatState.Power> playerPowers, boolean ascDamage, coachless.data.TurnPlanner.Plan maxDamage,
+                  JComponent teamChip) {
             super(new BorderLayout(10, 0));
             setBorder(BorderFactory.createEmptyBorder(px(8), px(10), px(8), px(10)));
             JPanel col = column();
@@ -421,6 +572,10 @@ public class BattleView extends JPanel {
             col.add(new HpBar(e.hp(), e.maxHp(), e.block(), px(140)));
             col.add(gap(4));
             col.add(maxDamageChip(e, maxDamage));
+            if (teamChip != null) {
+                col.add(gap(2));
+                col.add(teamChip);
+            }
             if (!e.powers().isEmpty()) {
                 col.add(gap(4));
                 col.add(powerRow(e.powers(), px(140)));
@@ -823,11 +978,16 @@ public class BattleView extends JPanel {
     private static class RewardsView extends RoundPanel {
         private final String character;
 
-        RewardsView(List<CombatState.Reward> rewards, String character) {
+        // owner: whose rewards these are, shown above them (null = don't show it)
+        RewardsView(List<CombatState.Reward> rewards, String character, String owner) {
             super(new BorderLayout());
             this.character = character;
             setBorder(BorderFactory.createEmptyBorder(px(8), px(10), px(8), px(10)));
             JPanel col = column();
+            if (owner != null) {
+                col.add(caption(owner));
+                col.add(gap(4));
+            }
             for (CombatState.Reward r : rewards) addCards(r, col);
             add(col, BorderLayout.CENTER);
         }

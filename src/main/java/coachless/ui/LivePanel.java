@@ -35,6 +35,14 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
         }
     };
     private final List<PlayerView> playerViews = new ArrayList<>();
+    // Co-op fights when the run shown above isn't this run (like when you joined without a session, so there's
+    // no multiplayer save on this PC): everyone's side of the fight goes here instead
+    private final JPanel teamBox = new JPanel() {
+        @Override
+        public Dimension getMaximumSize() {
+            return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
+        }
+    };
     private long lastSharedSave = -1;   // saveTime of the last run the host sent to the other players
     private final CombatWatcher combatWatcher = new CombatWatcher();
     private final BattleView battle = new BattleView(combatWatcher, new ModInstaller());
@@ -88,18 +96,21 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
         header.setMaximumSize(new Dimension(Integer.MAX_VALUE, header.getPreferredSize().height));
 
         playersBox.setOpaque(false);
+        teamBox.setOpaque(false);
+        teamBox.setVisible(false);
         JPanel multi = buildMultiplayerPanel();
 
-        JPanel content = new JPanel();
+        JPanel content = new Content();
         content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
         content.setOpaque(false);
-        for (JComponent c : new JComponent[] { header, battle, playersBox, multi }) {
+        for (JComponent c : new JComponent[] { header, battle, teamBox, playersBox, multi }) {
             c.setAlignmentX(Component.LEFT_ALIGNMENT);
         }
         content.add(header);
         content.add(Box.createVerticalStrut(8));
         content.add(battle);
         content.add(Box.createVerticalStrut(10));
+        content.add(teamBox);
         content.add(playersBox);
         content.add(Box.createVerticalStrut(10));
         content.add(multi);
@@ -125,6 +136,18 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
         runModel.addListener(this::refresh);
         combatWatcher.addListener(this::placePlayerCombat);
         refresh();
+    }
+
+    // Everything on this tab. In a co-op fight it's never wider than the window, so players side by side wrap
+    // their cards instead of being cut off.
+    private class Content extends JPanel implements Scrollable {
+        @Override public boolean getScrollableTracksViewportWidth() { return battle.playerPanels().size() > 1; }
+        @Override public boolean getScrollableTracksViewportHeight() { return false; }
+        @Override public Dimension getPreferredScrollableViewportSize() { return getPreferredSize(); }
+        @Override public int getScrollableUnitIncrement(Rectangle visible, int orientation, int direction) { return 16; }
+        @Override public int getScrollableBlockIncrement(Rectangle visible, int orientation, int direction) {
+            return Math.max(16, visible.height - 16);
+        }
     }
 
     // Redraws everything from whichever run the model says we should show
@@ -164,7 +187,17 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
     }
 
         // Puts your hand/piles/HP from the live fight under your own player (the one playing the fight's character)
+    // In co-op, everyone's goes under their own player.
     private void placePlayerCombat() {
+        List<BattleView.PlayerPanel> panels = battle.playerPanels();
+        if (panels.size() > 1) {
+            placeTeam(panels);
+            return;
+        }
+        teamBox.removeAll();
+        teamBox.setVisible(false);
+        playersBox.setVisible(true);
+
         JComponent side = battle.playerPanel();
         String fighter = battle.fightCharacter();
         PlayerView target = null;
@@ -177,7 +210,9 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
         if (target == null && !playerViews.isEmpty()) target = playerViews.get(0);
 
         for (PlayerView v : playerViews) {
-            if (v != target) v.combatSlot.removeAll();
+            for (Component c : v.combatSlot.getComponents()) {
+                if (v != target || c != side) v.combatSlot.remove(c);   // also teammates left from a co-op fight
+            }
         }
         if (target == null) {
             if (side.getParent() != null) side.getParent().remove(side);
@@ -186,6 +221,41 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
         }
         playersBox.revalidate();
         playersBox.repaint();
+    }
+
+    // Players are matched by net id, because two of them can be the same character.
+    private void placeTeam(List<BattleView.PlayerPanel> panels) {
+        List<PlayerView> views = new ArrayList<>();   // same order as panels
+        for (BattleView.PlayerPanel p : panels) {
+            for (PlayerView v : playerViews) if (v.is(p.netId())) views.add(v);
+        }
+        boolean sameRun = views.size() == panels.size() && playerViews.size() == panels.size();
+        playersBox.setVisible(sameRun);
+        teamBox.setVisible(!sameRun);
+        if (sameRun) {
+            teamBox.removeAll();
+            for (int i = 0; i < panels.size(); i++) show(views.get(i).combatSlot, panels.get(i).panel());
+        } else {
+            for (PlayerView v : playerViews) v.combatSlot.removeAll();
+            List<Component> wanted = new ArrayList<>();
+            for (BattleView.PlayerPanel p : panels) wanted.add(p.panel());
+            if (!wanted.equals(List.of(teamBox.getComponents()))) {
+                teamBox.removeAll();
+                teamBox.setLayout(new GridLayout(0, 2, 12, 12));
+                for (Component c : wanted) teamBox.add(c);
+            }
+        }
+        for (JComponent box : new JComponent[] { playersBox, teamBox }) {
+            box.revalidate();
+            box.repaint();
+        }
+    }
+
+    // Makes this the only thing in the slot (adding it here takes it out of wherever it was)
+    private static void show(JPanel slot, JComponent panel) {
+        if (slot.getComponentCount() == 1 && slot.getComponent(0) == panel) return;
+        slot.removeAll();
+        slot.add(panel, BorderLayout.CENTER);
     }
 
     // Host only: when the game saves a new version of the run, send it to everyone else
@@ -562,6 +632,12 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
         final RelicsPanel relics = new RelicsPanel();
         final JPanel combatSlot = new JPanel(new BorderLayout());   // your side of the fight goes here
         String characterId = "";
+        double netId;
+
+        // The save's ids are read as doubles, so compare it the same way
+        boolean is(String id) {
+            return id.matches("\\d+") && Double.parseDouble(id) == netId;
+        }
 
         PlayerView() {
             setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
@@ -581,6 +657,7 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
 
         void update(CurrentRun run, CurrentRun.PlayerInfo p, String roomType) {
             characterId = p.characterId();
+            netId = p.netId();
             header.setFont(header.getFont().deriveFont(Font.BOLD, BattleView.pt(14f)));
             header.setText(Names.PrettyPrint(characterId) + "  -  HP " + p.hp() + "/" + p.maxHp()
                     + "  -  Gold " + p.gold());

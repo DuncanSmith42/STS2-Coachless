@@ -20,7 +20,7 @@ import java.util.WeakHashMap;
 final class GameImages {
     private static final int MAX_SIDE = 512;                    // bigger pictures are shrunk when loaded
     private static final long MAX_BYTES = 64L * 1024 * 1024;    // total size of the pictures kept
-    private static final int MAX_SIZES = 8;                     // scaled copies kept per picture
+    private static final int MAX_SIZES = 4;                     // scaled copies kept per picture
 
     private static final Set<String> missing = new HashSet<>();
     // path -> picture, least recently used first (that's what "true" does)

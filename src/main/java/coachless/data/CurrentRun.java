@@ -11,7 +11,7 @@ public final class CurrentRun {
 
     // multiplayer files have one per player.
     public record PlayerInfo(String characterId, int hp, int maxHp, int gold,
-        double potionOdds, List<String> potions, int potionSlots, List<String> relicsIds) { }
+        double potionOdds, List<String> potions, int potionSlots, List<String> relicsIds, double netId) { }
  
     public enum Phase { ON_MAP, IN_ROOM, REWARDS }
  
@@ -210,7 +210,8 @@ public final class CurrentRun {
                 Json.num(Json.map(p.get("odds")), "potion_reward_odds_value", Double.NaN),
                 potions, 
                 (int) Json.num(p, "max_potion_slot_count", 0),
-                RelicCatalog.idsFrom(p));
+                RelicCatalog.idsFrom(p),
+                Json.num(p, "net_id", 0));   // who this is in co-op (the JSON reader stores numbers as doubles)
     }
 
     private static Point point(Map<String, Object> m) {

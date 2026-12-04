@@ -7,7 +7,18 @@ import java.awt.*;
 final class WrapLayout extends FlowLayout {
     private static final int DEFAULT_WIDTH = 400;
 
+    private int lastWidth = -1;   // the width at the last layout
+
     WrapLayout(int align, int hgap, int vgap) { super(align, hgap, vgap); }
+
+    // A new panel's height is worked out before it has its real width, so it can end up too short for its rows.
+    // Once the width is known, ask for the right height. Only when the width changed, so this can't go on forever.
+    @Override public void layoutContainer(Container target) {
+        super.layoutContainer(target);
+        if (target.getWidth() == lastWidth) return;
+        lastWidth = target.getWidth();
+        if (target.getHeight() < preferredLayoutSize(target).height) SwingUtilities.invokeLater(target::revalidate);
+    }
 
     @Override public Dimension preferredLayoutSize(Container target) { return size(target, true); }
 

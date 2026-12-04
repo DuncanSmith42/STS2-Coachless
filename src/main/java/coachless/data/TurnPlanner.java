@@ -28,6 +28,8 @@ import java.util.regex.Pattern;
 //   end-of-turn passive (Lightning / Glass damage and Frost block happen before the enemies act)
 // - allies like the Necrobinder's Osty: enemy damage goes to your block, then Osty's block and HP,
 //   and only what's left hits you
+// - co-op cards that give something to a teammate (Believe in You, Lift...) don't count as yours
+// TeamPlanner uses the same cards and the same Turn to work out what the whole team can do.
 // Not counted: card draw, discard/exhaust effects, random orbs, Plasma energy, powers that trigger
 // "whenever" something happens, and anything that happens "next turn".
 public final class TurnPlanner {
@@ -68,7 +70,7 @@ public final class TurnPlanner {
     // What one card does. Debuffs: single = on the target, all = on every enemy.
     // channel: orbs it channels ("FROST", ...), channelX: an orb type channeled X times (Tempest).
     // evokeNext: times it evokes the next orb (-1 = X times). evokeAll: times it evokes every orb.
-    private record Move(CombatState.Card card, int index, int cost, boolean xCost, int starCost, boolean starX,
+    record Move(CombatState.Card card, int index, int cost, boolean xCost, int starCost, boolean starX,
                         int damage, int hits, boolean allEnemies, boolean hitsPerOrb, int block, int strength,
                         int dexterity, int focus, int energy, int starGain, Debuffs single, Debuffs all,
                         boolean doomFromDamage, boolean doomKills, List<String> channel, String channelX,
@@ -79,7 +81,7 @@ public final class TurnPlanner {
         boolean orbs() { return !channel.isEmpty() || channelX != null || evokeNext != 0 || evokeAll > 0; }
     }
 
-    private record Debuffs(int vulnerable, int weak, int strengthDown, int poison, int doom) {
+    record Debuffs(int vulnerable, int weak, int strengthDown, int poison, int doom) {
         static final Debuffs NONE = new Debuffs(0, 0, 0, 0, 0);
         boolean none() { return vulnerable == 0 && weak == 0 && strengthDown == 0 && poison == 0 && doom == 0; }
     }
@@ -97,7 +99,7 @@ public final class TurnPlanner {
 
         List<Move> moves = new ArrayList<>();
         for (int i = 0; i < s.hand.size(); i++) {
-            Move m = move(s.hand.get(i), i, s);
+            Move m = move(s.hand.get(i), i, s, false);
             if (m != null && moves.size() < MAX_CARDS) moves.add(m);
         }
 
@@ -205,7 +207,7 @@ public final class TurnPlanner {
     // ---- playing out one turn ----------------------------------------------
 
     // One orb during the simulation. passive / evoke are without Focus (Plasma ignores Focus).
-    private static final class Orb {
+    static final class Orb {
         final String type;
         int passive, evoke;
 
@@ -218,9 +220,12 @@ public final class TurnPlanner {
 
     // Plays the cards in order with single-target cards on enemy "focus" (-1 = no enemies).
     // Damage counts what focus takes. Tracks every enemy so debuffs, AoE, orbs and kills change what's incoming.
-    private static final class Turn {
+    static final class Turn {
         final CombatState s;
-        final int focus, xEnergy, xStars, n;
+        final int focus, n;
+        int xEnergy, xStars;          // what X cards spend
+        double teamMultiplier = 1;    // co-op: extra attack damage to focus from Flanking / Knockdown
+        int extraDamage;              // co-op: added to the next card's damage (Gang Up)
         final int[] hp, block, strengthDown, poison, doom;
         final int[] slow;   // Slow: cards played this turn (each = +10% attack damage taken), -1 = no Slow
         final boolean[] vulnerable, weakened, dead;
@@ -231,21 +236,27 @@ public final class TurnPlanner {
         final List<String> kills = new ArrayList<>();
 
         Turn(CombatState s, int focus, int xEnergy, int xStars) {
+            this(s, focus, xEnergy, xStars, null);
+        }
+
+        // team: a teammate's Turn to share enemies with, so damage, debuffs and kills from one player count
+        // for the others. null = start from the enemies as they are now.
+        Turn(CombatState s, int focus, int xEnergy, int xStars, Turn team) {
             this.s = s;
             this.focus = focus;
             this.xEnergy = xEnergy;
             this.xStars = xStars;
             n = s.enemies.size();
-            hp = new int[n];
-            block = new int[n];
-            strengthDown = new int[n];
-            poison = new int[n];
-            doom = new int[n];
-            slow = new int[n];
-            vulnerable = new boolean[n];
-            weakened = new boolean[n];
-            dead = new boolean[n];
-            for (int e = 0; e < n; e++) {
+            hp = team != null ? team.hp : new int[n];
+            block = team != null ? team.block : new int[n];
+            strengthDown = team != null ? team.strengthDown : new int[n];
+            poison = team != null ? team.poison : new int[n];
+            doom = team != null ? team.doom : new int[n];
+            slow = team != null ? team.slow : new int[n];
+            vulnerable = team != null ? team.vulnerable : new boolean[n];
+            weakened = team != null ? team.weakened : new boolean[n];
+            dead = team != null ? team.dead : new boolean[n];
+            for (int e = 0; e < n && team == null; e++) {
                 CombatState.Enemy en = s.enemies.get(e);
                 hp[e] = en.hp();
                 block[e] = en.block();
@@ -340,10 +351,11 @@ public final class TurnPlanner {
                         : m.hitsPerOrb() ? orbs.size() : m.hits();
                 for (int e = 0; e < n; e++) {
                     if (dead[e] || (!m.allEnemies() && e != focus)) continue;
-                    double perHit = m.damage() + strength;
+                    double perHit = m.damage() + extraDamage + strength;
                     if (weak) perHit *= 0.75;
                     if (vulnerable[e]) perHit *= 1.5;
                     if (slow[e] > 0) perHit *= 1 + 0.1 * slow[e];
+                    if (e == focus) perHit *= teamMultiplier;
                     int total = Math.max(0, (int) Math.floor(perHit)) * hits;
                     if (e == focus) dealtToFocus = total;
                     int lost = hit(e, total, notes);
@@ -583,7 +595,8 @@ public final class TurnPlanner {
     private static final Pattern LIVE_DAMAGE = Pattern.compile("(?i)deal (\\d+) damage");
     private static final Pattern LIVE_BLOCK = Pattern.compile("(?i)gain (\\d+) block");
 
-    private static Move move(CombatState.Card c, int index, CombatState s) {
+    // keepAll: also return cards that do nothing this class counts, for TeamPlanner (Flanking, Coordinate...).
+    static Move move(CombatState.Card c, int index, CombatState s, boolean keepAll) {
         Map<String, Object> info = GameData.card(c.id(), c.name());
         int starCost = 0;
         boolean starX = Boolean.TRUE.equals(info.get("is_x_star_cost")) || "X".equals(c.starCost());
@@ -597,7 +610,8 @@ public final class TurnPlanner {
         // the game marks star cards unplayable when you're short on stars, but a star card played
         // earlier this turn can fix that, so keep them and let the star count decide
         boolean shortOnStars = starCost > Math.max(0, s.stars);
-        if (!c.playable() && !shortOnStars) return null;
+        boolean couldBePaidFor = keepAll && c.onlyNeedsEnergyOrStars();   // TeamPlanner checks who can pay
+        if (!c.playable() && !couldBePaidFor && (keepAll || !shortOnStars)) return null;
 
         boolean x = Boolean.TRUE.equals(info.get("is_x_cost")) || "X".equals(c.cost());
         int cost;
@@ -616,6 +630,11 @@ public final class TurnPlanner {
         int block = num(info, "block") + bonus(up, "block");
         String target = Json.str(info, "target", "");
         boolean onSelf = target.equals("Self") || target.equals("None");
+        if (c.raw() != null) {
+            // a teammate's card: the exact numbers, before their Strength, Weak, Dexterity and Frail
+            if (damage > 0 && c.raw().damage() >= 0) damage = c.raw().damage();
+            if (block > 0 && c.raw().block() >= 0) block = c.raw().block();
+        }
 
         int strength = 0, dexterity = 0, focus = 0;
         int[] single = new int[5], all = new int[5];   // vulnerable, weak, strength down, poison, doom
@@ -692,7 +711,7 @@ public final class TurnPlanner {
         // The live text has this card's real numbers (enchantments like Nimble or Sharp, temporary changes),
         // already with your Strength / Weak or Dexterity / Frail in them. Work out how far they are from the
         // cards.json number and move the base by that much, so buffs gained mid-turn still add on top.
-        if (!c.description().isEmpty()) {
+        if (!c.description().isEmpty() && c.raw() == null) {
             String live = clean(c.description());
             Matcher dm = LIVE_DAMAGE.matcher(live);
             if (damage > 0 && dm.find()) {
@@ -737,10 +756,17 @@ public final class TurnPlanner {
             if (sl instanceof Number v) (target.equals("AllEnemies") ? all : single)[2] = v.intValue() + bonus(up, "strengthloss");
         }
 
+        // co-op cards whose energy or block goes to another player, not to you
+        switch (GameData.bareId(c.id())) {
+            case "BELIEVE_IN_YOU" -> energy = 0;
+            case "LIFT" -> block = 0;
+            default -> { }
+        }
+
         Debuffs one = new Debuffs(single[0], single[1], single[2], single[3], single[4]);
         Debuffs every = new Debuffs(all[0], all[1], all[2], all[3], all[4]);
         boolean doesOrbs = !channel.isEmpty() || channelX != null || evokeNext != 0 || evokeAll > 0;
-        if (damage <= 0 && block <= 0 && strength <= 0 && dexterity <= 0 && focus <= 0 && energy <= 0 && starGain <= 0
+        if (!keepAll && damage <= 0 && block <= 0 && strength <= 0 && dexterity <= 0 && focus <= 0 && energy <= 0 && starGain <= 0
                 && one.none() && every.none() && !doesOrbs && !doomKills) return null;
         return new Move(c, index, cost, x, starCost, starX, Math.max(0, damage), hits, target.equals("AllEnemies"),
                 hitsPerOrb, Math.max(0, block), strength, dexterity, focus, energy, starGain, one, every,
@@ -752,12 +778,12 @@ public final class TurnPlanner {
         return text.replaceAll("\\[/?(gold|blue|red|green|purple|orange|aqua|pink)\\]", "");
     }
 
-    private static int num(Map<String, Object> m, String key) {
+    static int num(Map<String, Object> m, String key) {
         return m.get(key) instanceof Number n ? n.intValue() : 0;
     }
 
     // "+3" -> 3 from the card's upgrade list; 0 if missing
-    private static int bonus(Map<String, Object> upgrade, String key) {
+    static int bonus(Map<String, Object> upgrade, String key) {
         Object v = upgrade.get(key);
         if (!(v instanceof String str) || !str.startsWith("+")) return 0;
         try {
@@ -767,7 +793,7 @@ public final class TurnPlanner {
         }
     }
 
-    private static boolean has(List<CombatState.Power> powers, String key) {
+    static boolean has(List<CombatState.Power> powers, String key) {
         for (CombatState.Power p : powers) {
             String id = GameData.bareId(p.id());
             if (id.endsWith("_POWER")) id = id.substring(0, id.length() - 6);

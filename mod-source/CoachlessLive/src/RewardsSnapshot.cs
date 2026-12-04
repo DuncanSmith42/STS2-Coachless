@@ -5,10 +5,12 @@
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Rewards;
+using MegaCrit.Sts2.Core.Runs;
 
 namespace CoachlessLive;
 
@@ -20,7 +22,33 @@ internal static class RewardsSnapshot
         NRewardsScreen? screen = FindRewardsScreen();
         if (screen == null) return null;
         if (Reflect.Field(screen, "_rewardsSet") is not RewardsSet set) return null;
-        return set.Rewards.Select(RewardInfo).ToList();
+        return set.Rewards.Select(r => RewardInfo(r, mine: true)).ToList();
+    }
+
+    /// <summary>
+    /// Co-op: what each teammate is choosing from right now, by net id. There's no screen for them in your
+    /// game, but it keeps everyone's open rewards in RewardsSetSynchronizer so it can apply what they pick.
+    /// </summary>
+    public static Dictionary<ulong, List<Dictionary<string, object?>>> CaptureTeammates(RunManager run, Player me)
+    {
+        var result = new Dictionary<ulong, List<Dictionary<string, object?>>>();
+        if (Reflect.Field(Reflect.Value(run, "RewardsSetSynchronizer"), "_rewardStates") is not IEnumerable states) return result;
+        foreach (object? state in states)
+        {
+            if (Reflect.Field(state, "rewardsStack") is not IEnumerable stack) continue;
+            // the last one is on top: a relic can open new rewards over the first ones
+            object? top = stack.Cast<object?>().LastOrDefault();
+            if (Reflect.Field(top, "set") is not RewardsSet set || set.Player.NetId == me.NetId) continue;
+            try
+            {
+                result[set.Player.NetId] = set.Rewards.Select(r => RewardInfo(r, mine: false)).ToList();
+            }
+            catch (System.Exception)
+            {
+                // Still being created or just taken. The next snapshot tries again.
+            }
+        }
+        return result;
     }
 
     private static NRewardsScreen? FindRewardsScreen()
@@ -50,7 +78,7 @@ internal static class RewardsSnapshot
         _ => reward.GetType().Name,
     };
 
-    private static Dictionary<string, object?> RewardInfo(Reward reward)
+    private static Dictionary<string, object?> RewardInfo(Reward reward, bool mine)
     {
         var info = new Dictionary<string, object?>
         {
@@ -60,7 +88,7 @@ internal static class RewardsSnapshot
         switch (reward)
         {
             case CardReward card:
-                info["cards"] = card.Cards?.Select(c => CombatSnapshot.CardInfo(c, inHand: false)).ToList();
+                info["cards"] = card.Cards?.Select(c => CombatSnapshot.CardInfo(c, inHand: false, mine)).ToList();
                 info["can_reroll"] = card.CanReroll;
                 info["can_skip"] = card.CanSkip;
                 break;
@@ -77,11 +105,11 @@ internal static class RewardsSnapshot
                 break;
             case SpecialCardReward special:
                 if (Reflect.Field(special, "_card") is CardModel c)
-                    info["cards"] = new List<Dictionary<string, object?>> { CombatSnapshot.CardInfo(c, inHand: false) };
+                    info["cards"] = new List<Dictionary<string, object?>> { CombatSnapshot.CardInfo(c, inHand: false, mine) };
                 break;
             case LinkedRewardSet linked:
                 // "pick one of these" rewards
-                info["choices"] = linked.Rewards.Select(RewardInfo).ToList();
+                info["choices"] = linked.Rewards.Select(r => RewardInfo(r, mine)).ToList();
                 break;
         }
         return info;

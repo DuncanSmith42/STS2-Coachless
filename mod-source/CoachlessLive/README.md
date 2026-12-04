@@ -73,6 +73,29 @@ Launch the game and accept the mod prompt (the game may ask you to restart).
 }
 ```
 
+### Co-op
+
+In a run with more than one player there's also a `players` list, in the game's order. The main part of the
+file is still you. Your entry in the list only has `net_id`, `name`, `me`, `alive` and `ended_turn`.
+
+```json
+"players": [
+  {"net_id": "7656...", "name": "Alex", "me": false, "alive": true, "ended_turn": false, "complete": true,
+   "player": { ...same as above... },
+   "hand": [ ... ], "draw_pile": [ ... ], "discard_pile": [ ... ], "exhaust_pile": [ ... ],
+   "intents": [{"combat_id": 1, "intents": [ ...what that enemy does to this player... ]}],
+   "rewards": [ ...the rewards they're choosing from, or null... ]}
+]
+```
+
+- Nothing is sent over the network: each player's game already simulates everyone. Only the person looking at
+  the app needs this version of the mod.
+- `complete` is only there when all of that player's fight data could be read.
+- Teammates' cards have `"raw": true`, `raw_damage` and `raw_block`. Their numbers (also in `description`)
+  include upgrades and enchantments, but not Strength, Weak, Dexterity or Frail.
+- Hand cards that can't be played have `blocked`: the game's reason, like `"EnergyCostTooHigh"`.
+- Powers can have `from`: the `net_id` of the player who applied them.
+
 Outside combat, only `version`, `in_run`, `in_combat`, `seed` and `player` are filled in.
 If reading the game fails for a moment, the file holds `{"version":1,"error":"..."}` until the
 next good read. Ignore those in the app.

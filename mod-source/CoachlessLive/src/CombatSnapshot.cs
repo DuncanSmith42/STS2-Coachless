@@ -10,10 +10,12 @@ using System.Collections.Generic;
 using System.Linq;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.MonsterMoves.Intents;
+using MegaCrit.Sts2.Core.Platform;
 using MegaCrit.Sts2.Core.Runs;
 
 namespace CoachlessLive;
@@ -47,19 +49,92 @@ internal static class CombatSnapshot
         root["player"] = PlayerInfo(player, playerCombat);
         root["rewards"] = RewardsSnapshot.Capture();   // null unless the reward screen is open
 
+        if (runState.Players.Count > 1)
+        {
+            root["players"] = PlayersInfo(run, runState, player, combatManager, inCombat ? combatState : null);
+        }
+
         if (!inCombat || playerCombat == null || combatState == null) return root;
 
         root["turn"] = playerCombat.TurnNumber;
         root["phase"] = playerCombat.Phase.ToString();
         root["enemy_turn"] = combatManager.IsEnemyTurnStarted;
-        root["hand"] = playerCombat.Hand.Cards.Select(c => CardInfo(c, inHand: true)).ToList();
-        // Sorted by name so the app shows what's in the draw pile without revealing draw order.
-        root["draw_pile"] = playerCombat.DrawPile.Cards.Select(c => CardInfo(c, inHand: false))
-            .OrderBy(c => c["name"] as string, StringComparer.OrdinalIgnoreCase).ToList();
-        root["discard_pile"] = playerCombat.DiscardPile.Cards.Select(c => CardInfo(c, inHand: false)).ToList();
-        root["exhaust_pile"] = playerCombat.ExhaustPile.Cards.Select(c => CardInfo(c, inHand: false)).ToList();
+        AddPiles(root, playerCombat, mine: true);
         root["enemies"] = ((CombatState)combatState).Enemies.Select(e => EnemyInfo(e, player)).ToList();
         return root;
+    }
+
+    private static void AddPiles(Dictionary<string, object?> info, PlayerCombatState combat, bool mine)
+    {
+        info["hand"] = combat.Hand.Cards.Select(c => CardInfo(c, inHand: true, mine)).ToList();
+        // Sorted by name so the app shows what's in the draw pile without revealing draw order.
+        info["draw_pile"] = combat.DrawPile.Cards.Select(c => CardInfo(c, inHand: false, mine))
+            .OrderBy(c => c["name"] as string, StringComparer.OrdinalIgnoreCase).ToList();
+        info["discard_pile"] = combat.DiscardPile.Cards.Select(c => CardInfo(c, inHand: false, mine)).ToList();
+        info["exhaust_pile"] = combat.ExhaustPile.Cards.Select(c => CardInfo(c, inHand: false, mine)).ToList();
+    }
+
+    // Co-op: everyone in the run, in the game's order. Every player's game simulates the whole fight, so the
+    // other players' cards and rewards are already here and nothing is sent over the network.
+    // Your own entry only says who you are: your cards are in the main part of the file.
+    private static List<Dictionary<string, object?>> PlayersInfo(RunManager run, RunState runState, Player me,
+        CombatManager combatManager, CombatState? combatState)
+    {
+        Dictionary<ulong, List<Dictionary<string, object?>>> rewards = RewardsSnapshot.CaptureTeammates(run, me);
+        var result = new List<Dictionary<string, object?>>();
+        foreach (Player p in runState.Players)
+        {
+            bool isMe = p.NetId == me.NetId;
+            var info = new Dictionary<string, object?>
+            {
+                ["net_id"] = p.NetId.ToString(),   // text: too long for a JSON number to keep exactly
+                ["name"] = PlayerName(run, p.NetId),
+                ["me"] = isMe,
+            };
+            result.Add(info);
+            try
+            {
+                info["alive"] = p.Creature.IsAlive;
+                info["ended_turn"] = combatState != null && combatManager.IsPlayerReadyToEndTurn(p);
+                if (isMe) continue;
+                info["player"] = PlayerInfo(p, combatState == null ? null : p.PlayerCombatState);
+                info["rewards"] = rewards.GetValueOrDefault(p.NetId);
+                if (combatState == null || p.PlayerCombatState is not { } combat) continue;
+                AddPiles(info, combat, mine: false);
+                // What each enemy's attack does to this player (their own Vulnerable and so on), by combat_id
+                info["intents"] = combatState.Enemies.Select(e => new Dictionary<string, object?>
+                {
+                    ["combat_id"] = e.CombatId,
+                    ["intents"] = Intents(e, p),
+                }).ToList();
+                info["complete"] = true;
+            }
+            catch (Exception)
+            {
+                // Can't read this teammate right now. Keep everyone else; without "complete" the app knows
+                // not to use this player's cards.
+            }
+        }
+        return result;
+    }
+
+    private static readonly Dictionary<ulong, string> Names = new();
+
+    // Their Steam name. Kept once found, so it isn't looked up 4 times a second.
+    private static string? PlayerName(RunManager run, ulong netId)
+    {
+        if (Names.TryGetValue(netId, out string? known)) return known;
+        try
+        {
+            string name = PlatformUtil.GetPlayerNameRaw(run.NetService.Platform, netId);
+            if (string.IsNullOrWhiteSpace(name)) return null;
+            Names[netId] = name;
+            return name;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     private static Dictionary<string, object?> PlayerInfo(Player player, PlayerCombatState? combat)
@@ -141,7 +216,10 @@ internal static class CombatSnapshot
         }).ToList();
     }
 
-    internal static Dictionary<string, object?> CardInfo(CardModel card, bool inHand)
+    // mine: your own cards. The game only keeps the numbers shown on a card (PreviewValue, with Strength and so
+    // on in them) up to date for cards on your screen, so teammates' cards use the numbers before those
+    // effects ("raw") and the app works the effects out itself.
+    internal static Dictionary<string, object?> CardInfo(CardModel card, bool inHand, bool mine = true)
     {
         var info = new Dictionary<string, object?>
         {
@@ -150,9 +228,19 @@ internal static class CombatSnapshot
             ["cost"] = SafeCost(card),
             ["upgraded"] = card.IsUpgraded,
             ["type"] = Reflect.Text(card, "Type"),
-            ["description"] = Reflect.FillVars(Reflect.Text(card, "DynamicDescription") ?? Reflect.Text(card, "Description"), card),
+            ["description"] = Reflect.FillVars(Reflect.Text(card, "DynamicDescription") ?? Reflect.Text(card, "Description"), card, mine),
         };
-        if (inHand) info["playable"] = SafeCanPlay(card);
+        if (!mine)
+        {
+            info["raw"] = true;
+            info["raw_damage"] = Reflect.RawVar(card, "Damage");
+            info["raw_block"] = Reflect.RawVar(card, "Block");
+        }
+        if (inHand)
+        {
+            info["playable"] = SafeCanPlay(card, out string? blocked);
+            if (blocked != null) info["blocked"] = blocked;
+        }
         // Regent cards that cost stars: a number, or "X" for cards like Stardust
         if (card.HasStarCostX) info["star_cost"] = "X";
         else if (card.CanonicalStarCost >= 0) info["star_cost"] = SafeStarCost(card);
@@ -241,12 +329,15 @@ internal static class CombatSnapshot
         foreach (object? power in powers)
         {
             if (power == null) continue;
-            result.Add(new Dictionary<string, object?>
+            var info = new Dictionary<string, object?>
             {
                 ["id"] = Reflect.Id(power),
                 ["name"] = Reflect.Text(power, "Title") ?? Reflect.Text(power, "Name"),
                 ["amount"] = Reflect.Int(power, "DisplayAmount") ?? Reflect.Int(power, "Amount"),
-            });
+            };
+            // Who put it there: Flanking, Knockdown and Tag Team only help the OTHER players
+            if (Reflect.Value(Reflect.Value(power, "Applier"), "Player") is Player from) info["from"] = from.NetId.ToString();
+            result.Add(info);
         }
         return result;
     }
@@ -263,9 +354,20 @@ internal static class CombatSnapshot
         catch (Exception) { return card.CurrentStarCost; }
     }
 
-    private static bool? SafeCanPlay(CardModel card)
+    // blocked: why it can't be played ("EnergyCostTooHigh"...), null if it can be. A teammate can give you
+    // energy, so the app needs to know when that's the only thing missing.
+    private static bool? SafeCanPlay(CardModel card, out string? blocked)
     {
-        try { return card.CanPlay(); }
-        catch (Exception) { return null; }
+        blocked = null;
+        try
+        {
+            if (card.CanPlay(out UnplayableReason reason, out _)) return true;
+            blocked = reason.ToString();
+            return false;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 }
