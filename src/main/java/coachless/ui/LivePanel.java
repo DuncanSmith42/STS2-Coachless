@@ -141,8 +141,18 @@ public class LivePanel extends JPanel implements MultiplayerController.Listener 
     // Everything on this tab. In a co-op fight it's never wider than the window, so players side by side wrap
     // their cards instead of being cut off.
     private class Content extends JPanel implements Scrollable {
-        @Override public boolean getScrollableTracksViewportWidth() { return battle.playerPanels().size() > 1; }
-        @Override public boolean getScrollableTracksViewportHeight() { return false; }
+        @Override public boolean getScrollableTracksViewportWidth() {
+            return battle.playerPanels().size() > 1 || viewportBigger(true);
+        }
+        @Override public boolean getScrollableTracksViewportHeight() { return viewportBigger(false); }
+
+        // A plain panel is stretched to fill the window when it's smaller, so the header's buttons stay on the
+        // right. Keep doing that, and only scroll when the content is bigger than the window.
+        private boolean viewportBigger(boolean width) {
+            if (!(getParent() instanceof JViewport viewport)) return false;
+            return width ? viewport.getWidth() > getPreferredSize().width
+                    : viewport.getHeight() > getPreferredSize().height;
+        }
         @Override public Dimension getPreferredScrollableViewportSize() { return getPreferredSize(); }
         @Override public int getScrollableUnitIncrement(Rectangle visible, int orientation, int direction) { return 16; }
         @Override public int getScrollableBlockIncrement(Rectangle visible, int orientation, int direction) {
